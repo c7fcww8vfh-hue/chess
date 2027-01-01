@@ -1204,6 +1204,7 @@ local fenPopupBox = create("TextBox",{
     TextWrapped=true,
     Font=Enum.Font.Code, TextSize=10,
     TextXAlignment=Enum.TextXAlignment.Left,
+    TextYAlignment=Enum.TextYAlignment.Top,
     ZIndex=13,
 }, fenPopup)
 create("UICorner",{CornerRadius=UDim.new(0,6)},fenPopupBox)
@@ -4486,7 +4487,7 @@ local function buildRectDiagnosticText(rect)
     local pgui = localPlayer and localPlayer:FindFirstChild("PlayerGui")
     local sgNames = {}
     local surfGuiP, bbGuiP = 0, 0
-    local sampleItems = {}
+    local sampleImg, sampleVp, sampleClip, sampleTxt = {}, {}, {}, {}
     local clsCounts = {}
 
     if pgui then
@@ -4510,37 +4511,36 @@ local function buildRectDiagnosticText(rect)
                             and sz.X >= 6 and sz.Y >= 6 then
                             local cn = d.ClassName
                             clsCounts[cn] = (clsCounts[cn] or 0) + 1
-                            local isInteresting = (d:IsA("ImageLabel") or d:IsA("ImageButton")
-                                or d:IsA("ViewportFrame") or d:IsA("TextLabel") or d:IsA("TextButton")
-                                or (d:IsA("Frame") and d.ClipsDescendants))
-                            if isInteresting and #sampleItems < 8 then
-                                local extra = ""
-                                if d:IsA("ImageLabel") or d:IsA("ImageButton") then
-                                    local img = getImageAssetString(d)
-                                    local nid = img:match("rbxassetid://(%d+)") or img:match("[?&]id=(%d+)") or img
-                                    if nid:match("^%d+$") then nid = "id:" .. nid end
-                                    local ro = d.ImageRectOffset
-                                    local icUri = ""
-                                    local okIC, ic = pcall(function() return d.ImageContent end)
-                                    if okIC and ic then
-                                        local okU, u = pcall(function() return ic.Uri end)
-                                        if okU and type(u) == "string" and u ~= "" then icUri = " IC" end
-                                    end
-                                    extra = string.format("img=%s ro=%d,%d tr=%.1f%s",
-                                        nid:sub(1, 18), math.floor(ro.X), math.floor(ro.Y), d.ImageTransparency or 0, icUri)
-                                elseif d:IsA("TextLabel") or d:IsA("TextButton") then
-                                    local txt = stripRichTextTags(d.Text or ""):sub(1, 12)
-                                    extra = string.format("txt=%q", txt)
-                                elseif d:IsA("ViewportFrame") then
-                                    extra = "kids=" .. tostring(#d:GetChildren())
-                                elseif d:IsA("Frame") then
-                                    extra = "clip=1 kids=" .. tostring(#d:GetChildren())
+                            local pn = d.Parent and d.Parent.Name or "?"
+                            if (d:IsA("ImageLabel") or d:IsA("ImageButton")) and #sampleImg < 4 then
+                                local img = getImageAssetString(d)
+                                local nid = img:match("rbxassetid://(%d+)") or img:match("[?&]id=(%d+)") or img
+                                if nid:match("^%d+$") then nid = "id:" .. nid end
+                                local ro, rs = d.ImageRectOffset, d.ImageRectSize
+                                local col = d.ImageColor3
+                                local icFlag = ""
+                                local okIC, ic = pcall(function() return d.ImageContent end)
+                                if okIC and ic then
+                                    local okU, u = pcall(function() return ic.Uri end)
+                                    if okU and type(u) == "string" and u ~= "" then icFlag = " IC" end
                                 end
-                                local pn = d.Parent and d.Parent.Name or "?"
-                                sampleItems[#sampleItems+1] = string.format("- %s %s(%s) %dx%d z=%d %s",
-                                    cn:gsub("Label","L"):gsub("Button","B"):gsub("ViewportFrame","VP"),
-                                    d.Name:sub(1, 12), pn:sub(1, 10),
-                                    math.floor(sz.X), math.floor(sz.Y), d.ZIndex or 0, extra)
+                                sampleImg[#sampleImg+1] = string.format("- I %s(%s) %dx%d z=%d %s ro=%d,%d rs=%d,%d c=%d,%d,%d tr=%.1f%s",
+                                    d.Name:sub(1,10), pn:sub(1,9), math.floor(sz.X), math.floor(sz.Y), d.ZIndex or 0,
+                                    nid:sub(1,18), math.floor(ro.X), math.floor(ro.Y), math.floor(rs.X), math.floor(rs.Y),
+                                    math.floor(col.R*255+0.5), math.floor(col.G*255+0.5), math.floor(col.B*255+0.5),
+                                    d.ImageTransparency or 0, icFlag)
+                            elseif d:IsA("ViewportFrame") and #sampleVp < 2 then
+                                sampleVp[#sampleVp+1] = string.format("- VP %s(%s) %dx%d z=%d kids=%d",
+                                    d.Name:sub(1,10), pn:sub(1,9), math.floor(sz.X), math.floor(sz.Y), d.ZIndex or 0, #d:GetChildren())
+                            elseif d:IsA("Frame") and d.ClipsDescendants and #sampleClip < 2 then
+                                sampleClip[#sampleClip+1] = string.format("- CLIP %s(%s) %dx%d z=%d kids=%d",
+                                    d.Name:sub(1,10), pn:sub(1,9), math.floor(sz.X), math.floor(sz.Y), d.ZIndex or 0, #d:GetChildren())
+                            elseif (d:IsA("TextLabel") or d:IsA("TextButton")) and #sampleTxt < 2 then
+                                local txt = stripRichTextTags(d.Text or "")
+                                if txt ~= "" and not (#txt == 1 and txt:lower():match("^[1-8a-h]$")) then
+                                    sampleTxt[#sampleTxt+1] = string.format("- T %s(%s) %dx%d txt=%q",
+                                        d.Name:sub(1,10), pn:sub(1,9), math.floor(sz.X), math.floor(sz.Y), txt:sub(1,12))
+                                end
                             end
                         end
                     end
@@ -4550,12 +4550,30 @@ local function buildRectDiagnosticText(rect)
     end
 
     local surfGuiW, bbGuiW = 0, 0
+    local surfNames = {}
     if workspace then
         local okWD, wDescs = pcall(function() return workspace:GetDescendants() end)
         if okWD and type(wDescs) == "table" then
             for _, d in ipairs(wDescs) do
-                if d:IsA("SurfaceGui") and d.Enabled then surfGuiW = surfGuiW + 1
-                elseif d:IsA("BillboardGui") and d.Enabled then bbGuiW = bbGuiW + 1 end
+                if d:IsA("SurfaceGui") and d.Enabled then
+                    surfGuiW = surfGuiW + 1
+                    if #surfNames < 3 then surfNames[#surfNames+1] = d.Name end
+                elseif d:IsA("BillboardGui") and d.Enabled then
+                    bbGuiW = bbGuiW + 1
+                end
+            end
+        end
+    end
+
+    local rsHints = {}
+    if ReplicatedStorage then
+        local okR, rKids = pcall(function() return ReplicatedStorage:GetChildren() end)
+        if okR and type(rKids) == "table" then
+            for _, d in ipairs(rKids) do
+                local nl = d.Name:lower()
+                if nl:find("chess") or nl:find("board") or nl:find("game") or nl:find("match") or nl:find("piece") or nl:find("fen") then
+                    rsHints[#rsHints+1] = d.Name
+                end
             end
         end
     end
@@ -4563,13 +4581,16 @@ local function buildRectDiagnosticText(rect)
     local clsParts = {}
     for k, v in pairs(clsCounts) do clsParts[#clsParts+1] = k .. ":" .. tostring(v) end
     table.sort(clsParts)
-    lines[#lines+1] = string.format("SG=[%s] Surf=%dP/%dW BB=%dP/%dW",
-        table.concat(sgNames, ","), surfGuiP, surfGuiW, bbGuiP, bbGuiW)
+    lines[#lines+1] = string.format("SG=[%s] Surf=%dP/%dW(%s) BB=%dP/%dW",
+        table.concat(sgNames, ","), surfGuiP, surfGuiW, table.concat(surfNames, ","), bbGuiP, bbGuiW)
+    if #rsHints > 0 then
+        lines[#lines+1] = "RS=" .. table.concat(rsHints, ",")
+    end
     if #clsParts > 0 then
         lines[#lines+1] = "InRectCls: " .. table.concat(clsParts, " ")
     end
-    for i = 1, #sampleItems do
-        lines[#lines+1] = sampleItems[i]
+    for _, list in ipairs({sampleImg, sampleVp, sampleClip, sampleTxt}) do
+        for i = 1, #list do lines[#lines+1] = list[i] end
     end
     return table.concat(lines, "\n")
 end
