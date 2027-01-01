@@ -1600,7 +1600,7 @@ end
 
 local function parsePieceColorString(str)
     if type(str) ~= "string" then return nil end
-    local l = str:match("^%s*(.-)%s*$"):lower()
+    local l = str:match("^%s*(.-)%s*$"):lower():gsub("Ắ","ắ"):gsub("Đ","đ")
     if l == "w" or l == "white" or l == "light" or l == "trang" or l == "trắng" or l == "1" or l == "true" then return 1 end
     if l == "b" or l == "black" or l == "dark" or l == "den" or l == "đen" or l == "-1" or l == "2" or l == "false" then return -1 end
     return nil
@@ -1900,7 +1900,7 @@ local function detectGuiTurn()
         if not isOwnGui(d) and (d:IsA("TextLabel") or d:IsA("TextButton")) and isInstanceVisible(d) then
             local okT, txt = pcall(function() return d.Text end)
             if okT and type(txt) == "string" and #txt > 0 and #txt <= 56 then
-                local l = txt:lower()
+                local l = txt:lower():gsub("Ắ","ắ"):gsub("Đ","đ"):gsub("ƯỢ","ượ"):gsub("Ư","ư"):gsub("Ạ","ạ"):gsub("Ố","ố"):gsub("Ủ","ủ"):gsub("Ệ","ệ"):gsub("Ì","ì")
                 if not myColor then
                     local hasWhite = l:find("trắng", 1, true) or l:find("white", 1, true)
                     local hasBlack = l:find("đen", 1, true) or l:find("black", 1, true)
@@ -2297,26 +2297,36 @@ local function findPieceInSquare(sqInst, allowSingleChar)
     return 0, nil, hasOpaqueAssetImg
 end
 
--- ---------- TỰ HỌC 12 LOẠI QUÂN TỪ ẢNH (ImageLabel / Sprite Sheet / rbxassetid) ----------
+-- ---------- TỰ HỌC 12 LOẠI QUÂN TỪ ẢNH / VIEWPORT / FONT (Vua luôn neo ở cột e: e1/e8) ----------
 local SpriteLearner = {
     map = nil,         -- { [sig] = pieceCode (-6..6) }
+    baseMap = nil,     -- { [baseSig] = pieceCode } dùng khớp khi quân trên ô vàng bị ám màu nhẹ
     learnedCount = 0,
     isFlipped = false,
     failStreak = 0,
     lastFoundCount = 0,
     lastUniqueCount = 0,
+    lastDebugKind = "none",
     lastSamples = {},
 }
 
 local function resetSpriteLearner()
     SpriteLearner.map = nil
+    SpriteLearner.baseMap = nil
     SpriteLearner.learnedCount = 0
     SpriteLearner.isFlipped = false
     SpriteLearner.failStreak = 0
 end
 
-local function getSpriteSignature(imgObj)
-    if not isImageVisiblyRendered(imgObj) then return nil end
+local function normalizeAssetId(img)
+    if type(img) ~= "string" then return "" end
+    local s = img:match("^%s*(.-)%s*$")
+    local id = s:match("rbxassetid://(%d+)") or s:match("[?&]id=(%d+)")
+    if id then return "id:" .. id end
+    return s
+end
+
+local function getSpriteBaseSig(imgObj)
     local okImg, img = pcall(function() return imgObj.Image end)
     if not okImg or type(img) ~= "string" or img == "" then return nil end
     local ox, oy, sx, sy = 0, 0, 0, 0
@@ -2324,56 +2334,132 @@ local function getSpriteSignature(imgObj)
     if okRo and ro then ox, oy = math.floor(ro.X + 0.5), math.floor(ro.Y + 0.5) end
     local okRs, rs = pcall(function() return imgObj.ImageRectSize end)
     if okRs and rs then sx, sy = math.floor(rs.X + 0.5), math.floor(rs.Y + 0.5) end
-    local cTag = "10,10,10"
-    local okC, col = pcall(function() return imgObj.ImageColor3 end)
-    if okC and typeof(col) == "Color3" then
-        cTag = string.format("%d,%d,%d",
-            math.floor(col.R * 10 + 0.5),
-            math.floor(col.G * 10 + 0.5),
-            math.floor(col.B * 10 + 0.5))
-    end
-    return string.format("%s@%d,%d,%d,%d|%s", img, ox, oy, sx, sy, cTag)
+    return string.format("%s@%d,%d,%d,%d", normalizeAssetId(img), ox, oy, sx, sy)
 end
 
--- Quét toàn bộ ảnh cỡ quân cờ nằm trong vùng rect (hoặc theo tâm 64 ô gridRows nếu có)
-local function collectSpriteGrid(rect, gridRows)
-    local pgui = localPlayer and localPlayer:FindFirstChild("PlayerGui")
-    if not pgui or not rect or rect.w < 60 or rect.h < 60 then
-        return nil, 0, 0, {}
+local function getVisualColorTag(inst)
+    local r, g, b = 1, 1, 1
+    if inst:IsA("ImageLabel") or inst:IsA("ImageButton") then
+        local okC, col = pcall(function() return inst.ImageColor3 end)
+        if okC and typeof(col) == "Color3" then r, g, b = col.R, col.G, col.B end
+    elseif inst:IsA("TextLabel") or inst:IsA("TextButton") then
+        local okC, col = pcall(function() return inst.TextColor3 end)
+        if okC and typeof(col) == "Color3" then r, g, b = col.R, col.G, col.B end
     end
+    -- Áp dụng UIGradient nếu game nhuộm quân trắng/đen bằng gradient
+    local okG, grad = pcall(function() return inst:FindFirstChildOfClass("UIGradient") end)
+    if okG and grad and grad.Enabled then
+        local okK, kps = pcall(function() return grad.Color.Keypoints end)
+        if okK and type(kps) == "table" and #kps > 0 then
+            local c1, c2 = kps[1].Value, kps[#kps].Value
+            r = r * (c1.R + c2.R) * 0.5
+            g = g * (c1.G + c2.G) * 0.5
+            b = b * (c1.B + c2.B) * 0.5
+        end
+    end
+    -- Áp dụng CanvasGroup.GroupColor3 ở cha gần nhất (tối đa 2 tầng)
+    local cur = inst.Parent
+    for _ = 1, 2 do
+        if not cur then break end
+        if cur:IsA("CanvasGroup") then
+            local okGC, gc = pcall(function() return cur.GroupColor3 end)
+            if okGC and typeof(gc) == "Color3" then
+                r, g, b = r * gc.R, g * gc.G, b * gc.B
+            end
+            break
+        end
+        cur = cur.Parent
+    end
+    -- Làm tròn bước 0.25 để chịu được ám màu vàng nhẹ trên ô vừa đi nhưng vẫn tách rõ Trắng/Đen
+    return string.format("%d,%d,%d",
+        math.floor(r * 4 + 0.5),
+        math.floor(g * 4 + 0.5),
+        math.floor(b * 4 + 0.5))
+end
+
+local function getSpriteSignature(imgObj)
+    if not isImageVisiblyRendered(imgObj) then return nil, nil end
+    local base = getSpriteBaseSig(imgObj)
+    if not base then return nil, nil end
+    return base .. "|" .. getVisualColorTag(imgObj), base
+end
+
+local function getViewportSignature(vpObj)
+    if not vpObj or not vpObj:IsA("ViewportFrame") then return nil, nil end
+    local okD, descs = pcall(function() return vpObj:GetDescendants() end)
+    if not okD or type(descs) ~= "table" then return nil, nil end
+    local meshKey, cSumR, cSumG, cSumB, cCnt = nil, 0, 0, 0, 0
+    for i = 1, #descs do
+        local d = descs[i]
+        if d:IsA("MeshPart") then
+            local okM, mid = pcall(function() return d.MeshId end)
+            if okM and type(mid) == "string" and mid ~= "" then
+                meshKey = "vp:" .. normalizeAssetId(mid)
+            elseif not meshKey then
+                meshKey = "vp:" .. d.Name
+            end
+            local okC, c = pcall(function() return d.Color end)
+            if okC and typeof(c) == "Color3" then
+                cSumR, cSumG, cSumB, cCnt = cSumR + c.R, cSumG + c.G, cSumB + c.B, cCnt + 1
+            end
+        elseif d:IsA("SpecialMesh") and not meshKey then
+            local okM, mid = pcall(function() return d.MeshId end)
+            if okM and type(mid) == "string" and mid ~= "" then
+                meshKey = "vp:" .. normalizeAssetId(mid)
+            end
+        elseif d:IsA("BasePart") and not meshKey then
+            meshKey = "vp:" .. d.Name
+            local okC, c = pcall(function() return d.Color end)
+            if okC and typeof(c) == "Color3" then
+                cSumR, cSumG, cSumB, cCnt = cSumR + c.R, cSumG + c.G, cSumB + c.B, cCnt + 1
+            end
+        end
+    end
+    if not meshKey then return nil, nil end
+    local ct = "4,4,4"
+    if cCnt > 0 then
+        ct = string.format("%d,%d,%d",
+            math.floor((cSumR / cCnt) * 4 + 0.5),
+            math.floor((cSumG / cCnt) * 4 + 0.5),
+            math.floor((cSumB / cCnt) * 4 + 0.5))
+    end
+    return meshKey .. "|" .. ct, meshKey
+end
+
+local function getTextGlyphSignature(txtObj, cellW, cellH)
+    if not txtObj or not (txtObj:IsA("TextLabel") or txtObj:IsA("TextButton")) then return nil, nil end
+    if not isTextVisiblyRendered(txtObj) then return nil, nil end
+    local sz = txtObj.AbsoluteSize
+    -- Loại bỏ nhãn tọa độ góc a-h / 1-8
+    if sz.X < cellW * 0.36 or sz.Y < cellH * 0.36 then return nil, nil end
+    local okT, txt = pcall(function() return txtObj.Text end)
+    if not okT or type(txt) ~= "string" then return nil, nil end
+    local t = txt:match("^%s*(.-)%s*$")
+    if t == "" or #t > 6 then return nil, nil end
+    local base = "txt:" .. t
+    return base .. "|" .. getVisualColorTag(txtObj), base
+end
+
+local function buildSpriteGridForMode(descs, rect, cellCenters, mode)
     local cellW = rect.w / 8
     local cellH = rect.h / 8
     local padX = cellW * 0.20
     local padY = cellH * 0.20
-
-    local okD, descs = pcall(function() return pgui:GetDescendants() end)
-    if not okD or type(descs) ~= "table" then
-        return nil, 0, 0, {}
-    end
-
-    -- Chuẩn bị tọa độ tâm 64 ô nếu có lưới chính xác
-    local cellCenters = nil
-    if gridRows then
-        cellCenters = {}
-        for r = 1, 8 do
-            cellCenters[r] = {}
-            for c = 1, 8 do
-                local t = gridRows[r] and gridRows[r][c]
-                if t then
-                    local tp = toScreenPos(t)
-                    local ts = t.AbsoluteSize
-                    cellCenters[r][c] = { x = tp.X + ts.X * 0.5, y = tp.Y + ts.Y * 0.5 }
-                end
-            end
-        end
-    end
 
     local candidates = {}
     local sqSigSeen = {}
     local sigFreq = {}
 
     for _, d in ipairs(descs) do
-        if not isOwnGui(d) and (d:IsA("ImageLabel") or d:IsA("ImageButton")) and isInstanceVisible(d) and not isIgnoredUiName(d.Name) then
+        local matchType = false
+        if mode == "img" then
+            matchType = (d:IsA("ImageLabel") or d:IsA("ImageButton"))
+        elseif mode == "vp" then
+            matchType = d:IsA("ViewportFrame")
+        elseif mode == "txt" then
+            matchType = (d:IsA("TextLabel") or d:IsA("TextButton"))
+        end
+        if matchType and (not isOwnGui(d)) and isInstanceVisible(d) and (not isIgnoredUiName(d.Name)) then
             local sz = d.AbsoluteSize
             if sz.X >= cellW * 0.24 and sz.Y >= cellH * 0.24
                 and sz.X <= cellW * 1.45 and sz.Y <= cellH * 1.45 then
@@ -2381,7 +2467,19 @@ local function collectSpriteGrid(rect, gridRows)
                 local cx, cy = pos.X + sz.X * 0.5, pos.Y + sz.Y * 0.5
                 if cx >= rect.x - padX and cx <= rect.x + rect.w + padX
                     and cy >= rect.y - padY and cy <= rect.y + rect.h + padY then
-                    local sig = getSpriteSignature(d)
+                    local sig, baseSig
+                    local alpha = 0
+                    if mode == "img" then
+                        sig, baseSig = getSpriteSignature(d)
+                        local okTr, tr = pcall(function() return d.ImageTransparency end)
+                        if okTr and type(tr) == "number" then alpha = tr end
+                    elseif mode == "vp" then
+                        sig, baseSig = getViewportSignature(d)
+                    else
+                        sig, baseSig = getTextGlyphSignature(d, cellW, cellH)
+                        local okTr, tr = pcall(function() return d.TextTransparency end)
+                        if okTr and type(tr) == "number" then alpha = tr end
+                    end
                     if sig then
                         local row, col
                         if cellCenters then
@@ -2409,9 +2507,15 @@ local function collectSpriteGrid(rect, gridRows)
                             local okZ, zv = pcall(function() return d.ZIndex end)
                             if okZ and type(zv) == "number" then z = zv end
                             local area = sz.X * sz.Y
+                            local nl = d.Name:lower()
+                            local pl = (d.Parent and d.Parent.Name:lower()) or ""
+                            local nameBoost = (nl:find("piece") or pl:find("piece") or nl:find("chess")) and 1 or 0
+                            if nl:find("highlight") or nl:find("select") or nl:find("lastmove") or nl:find("dot") or nl:find("ring") or nl:find("marker") then
+                                nameBoost = -2
+                            end
                             candidates[#candidates+1] = {
-                                row = row, col = col, sig = sig, z = z, area = area,
-                                w = sz.X, h = sz.Y, inst = d,
+                                row = row, col = col, sig = sig, baseSig = baseSig, z = z, area = area,
+                                alpha = alpha, nameBoost = nameBoost, w = sz.X, h = sz.Y, inst = d,
                             }
                             local sKey = tostring(row) .. "," .. tostring(col) .. "|" .. sig
                             if not sqSigSeen[sKey] then
@@ -2425,11 +2529,10 @@ local function collectSpriteGrid(rect, gridRows)
         end
     end
 
-    -- Loại bỏ ảnh nền lặp lại trên nhiều ô (> 10 ô -> không phải quân cờ, vì tối đa 8 tốt mỗi màu)
-    local grid = {}
-    local cellChoice = {}
+    local grid, baseGrid, cellChoice = {}, {}, {}
     for r = 1, 8 do
         grid[r] = {}
+        baseGrid[r] = {}
         cellChoice[r] = {}
     end
 
@@ -2439,6 +2542,7 @@ local function collectSpriteGrid(rect, gridRows)
     for i = 1, #candidates do
         local it = candidates[i]
         local freq = sigFreq[it.sig] or 0
+        -- Bỏ qua ảnh nền lặp lại trên > 10 ô (vì mỗi màu tối đa 8 tốt)
         if freq >= 1 and freq <= 10 then
             if not uniqueMap[it.sig] then
                 uniqueMap[it.sig] = freq
@@ -2452,14 +2556,18 @@ local function collectSpriteGrid(rect, gridRows)
                 end
             end
             local prev = cellChoice[it.row][it.col]
-            -- Ưu tiên ảnh cỡ quân (> 42% ô), ZIndex cao hơn, sau đó diện tích lớn hơn
+            -- Ưu tiên: không phải highlight -> mờ thấp (< 0.25) -> cỡ quân (> 40% ô) -> ZIndex -> diện tích
+            local itOpaque = (it.alpha < 0.25) and 1 or 0
             local itGood = (it.w >= cellW * 0.40 and it.h >= cellH * 0.40) and 1 or 0
             local better = false
             if not prev then
                 better = true
             else
+                local pvOpaque = (prev.alpha < 0.25) and 1 or 0
                 local pvGood = (prev.w >= cellW * 0.40 and prev.h >= cellH * 0.40) and 1 or 0
-                if itGood ~= pvGood then better = (itGood > pvGood)
+                if it.nameBoost ~= prev.nameBoost then better = (it.nameBoost > prev.nameBoost)
+                elseif itOpaque ~= pvOpaque then better = (itOpaque > pvOpaque)
+                elseif itGood ~= pvGood then better = (itGood > pvGood)
                 elseif it.z ~= prev.z then better = (it.z > prev.z)
                 elseif it.area ~= prev.area then better = (it.area > prev.area) end
             end
@@ -2471,24 +2579,72 @@ local function collectSpriteGrid(rect, gridRows)
 
     local uniqueCount = 0
     for _ in pairs(uniqueMap) do uniqueCount = uniqueCount + 1 end
-
     for r = 1, 8 do
         for c = 1, 8 do
             local ch = cellChoice[r][c]
             if ch then
                 grid[r][c] = ch.sig
+                baseGrid[r][c] = ch.baseSig
                 totalKept = totalKept + 1
             end
         end
     end
-
-    SpriteLearner.lastFoundCount = totalKept
-    SpriteLearner.lastUniqueCount = uniqueCount
-    SpriteLearner.lastSamples = samples
-    return grid, totalKept, uniqueCount, samples
+    return grid, baseGrid, totalKept, uniqueCount, samples
 end
 
-local function learnSpritesFromHomePositions(spriteGrid, myColor)
+-- Quét toàn bộ ảnh (rồi ViewportFrame / Text glyph nếu ít ảnh) trong vùng khoanh tay rect
+local function collectSpriteGrid(rect, gridRows)
+    local pgui = localPlayer and localPlayer:FindFirstChild("PlayerGui")
+    if not pgui or not rect or rect.w < 60 or rect.h < 60 then
+        return nil, 0, 0, {}, nil
+    end
+    local okD, descs = pcall(function() return pgui:GetDescendants() end)
+    if not okD or type(descs) ~= "table" then
+        return nil, 0, 0, {}, nil
+    end
+
+    local cellCenters = nil
+    if gridRows then
+        cellCenters = {}
+        for r = 1, 8 do
+            cellCenters[r] = {}
+            for c = 1, 8 do
+                local t = gridRows[r] and gridRows[r][c]
+                if t then
+                    local tp = toScreenPos(t)
+                    local ts = t.AbsoluteSize
+                    cellCenters[r][c] = { x = tp.X + ts.X * 0.5, y = tp.Y + ts.Y * 0.5 }
+                end
+            end
+        end
+    end
+
+    local bestGrid, bestBase, bestKept, bestUniq, bestSamples, bestMode = buildSpriteGridForMode(descs, rect, cellCenters, "img")
+    bestMode = "img"
+    if bestKept < 12 then
+        local vpGrid, vpBase, vpKept, vpUniq, vpSamples = buildSpriteGridForMode(descs, rect, cellCenters, "vp")
+        if vpKept > bestKept then
+            bestGrid, bestBase, bestKept, bestUniq, bestSamples, bestMode = vpGrid, vpBase, vpKept, vpUniq, vpSamples, "vp"
+        end
+    end
+    if bestKept < 12 then
+        local txGrid, txBase, txKept, txUniq, txSamples = buildSpriteGridForMode(descs, rect, cellCenters, "txt")
+        if txKept > bestKept then
+            bestGrid, bestBase, bestKept, bestUniq, bestSamples, bestMode = txGrid, txBase, txKept, txUniq, txSamples, "txt"
+        end
+    end
+
+    SpriteLearner.lastFoundCount = bestKept
+    SpriteLearner.lastUniqueCount = bestUniq
+    SpriteLearner.lastSamples = bestSamples
+    SpriteLearner.lastDebugKind = (bestKept > 0) and bestMode or "none"
+    return bestGrid, bestKept, bestUniq, bestSamples, bestBase
+end
+
+local function learnSpritesFromHomePositions(spriteGrid, myColor, forcedFlip)
+    -- Neo Vua cố định tại cột e:
+    -- * Góc nhìn Trắng (flipped=false): Vua Trắng = e1 (row 8, col 5), Vua Đen = e8 (row 1, col 5)
+    -- * Góc nhìn Đen  (flipped=true) : Vua Trắng = e1 (row 1, col 4), Vua Đen = e8 (row 8, col 4)
     local HOME_NORMAL = {
         [1] = {-4,-2,-3,-5,-6,-3,-2,-4},
         [2] = {-1,-1,-1,-1,-1,-1,-1,-1},
@@ -2515,7 +2671,6 @@ local function learnSpritesFromHomePositions(spriteGrid, myColor)
                 end
             end
         end
-        -- Gán sig -> piece theo số phiếu cao nhất, đảm bảo 1-1
         local sigCandidates = {}
         for sig, pmap in pairs(votes) do
             local bestP, bestV, totalV = nil, 0, 0
@@ -2543,9 +2698,25 @@ local function learnSpritesFromHomePositions(spriteGrid, myColor)
                 matchedTotal = matchedTotal + sc.votes
             end
         end
+        -- Neo bắt buộc Vua tại ô e1 (+6) và e8 (-6) nếu chưa bị tranh chỗ
+        local wkRow, wkCol = flipped and 1 or 8, flipped and 4 or 5
+        local bkRow, bkCol = flipped and 8 or 1, flipped and 4 or 5
+        local wkSig = spriteGrid[wkRow] and spriteGrid[wkRow][wkCol]
+        local bkSig = spriteGrid[bkRow] and spriteGrid[bkRow][bkCol]
+        if wkSig and (not map[wkSig]) and (not usedPiece[6]) then
+            map[wkSig] = 6; usedPiece[6] = true; typesLearned = typesLearned + 1; matchedTotal = matchedTotal + 1
+        end
+        if bkSig and (not map[bkSig]) and (not usedPiece[-6]) then
+            map[bkSig] = -6; usedPiece[-6] = true; typesLearned = typesLearned + 1; matchedTotal = matchedTotal + 1
+        end
+
         local orientBonus = 0
-        if myColor == -1 and flipped then orientBonus = 2
-        elseif myColor == 1 and not flipped then orientBonus = 2 end
+        if forcedFlip ~= nil then
+            if forcedFlip == flipped then orientBonus = 10 end
+        else
+            if myColor == -1 and flipped then orientBonus = 2
+            elseif myColor == 1 and not flipped then orientBonus = 2 end
+        end
         return {
             map = map,
             usedPiece = usedPiece,
@@ -2556,9 +2727,16 @@ local function learnSpritesFromHomePositions(spriteGrid, myColor)
         }
     end
 
-    local nRes = scoreOrientation(HOME_NORMAL, false)
-    local fRes = scoreOrientation(HOME_FLIPPED, true)
-    local best = (fRes.score > nRes.score) and fRes or nRes
+    local best
+    if forcedFlip == true then
+        best = scoreOrientation(HOME_FLIPPED, true)
+    elseif forcedFlip == false then
+        best = scoreOrientation(HOME_NORMAL, false)
+    else
+        local nRes = scoreOrientation(HOME_NORMAL, false)
+        local fRes = scoreOrientation(HOME_FLIPPED, true)
+        best = (fRes.score > nRes.score) and fRes or nRes
+    end
 
     if best.matched < 16 or best.types < 8 then
         return nil, false, best.types
@@ -2592,13 +2770,77 @@ local function learnSpritesFromHomePositions(spriteGrid, myColor)
     return best.map, best.flipped, best.types
 end
 
+local function computeHomeCastling(board)
+    local c = 0
+    if board[5] == 6 then -- Vua Trắng ở e1
+        if board[8] == 4 then c = c + 1 end -- K (h1)
+        if board[1] == 4 then c = c + 2 end -- Q (a1)
+    end
+    if board[61] == -6 then -- Vua Đen ở e8
+        if board[64] == -4 then c = c + 4 end -- k (h8)
+        if board[57] == -4 then c = c + 8 end -- q (a8)
+    end
+    return c
+end
+
 local function decodeSpriteBoard(rect, gridRows, myColor, turn)
-    local spriteGrid, keptCount, uniqueCount = collectSpriteGrid(rect, gridRows)
+    local spriteGrid, keptCount, uniqueCount, _, baseGrid = collectSpriteGrid(rect, gridRows)
     if not spriteGrid or keptCount < 2 then
         return nil, nil, keptCount, uniqueCount
     end
 
-    local function buildAndValidate(sMap, isFlipped)
+    -- Xác định chiều bàn cờ từ nhãn 1/8/a/h quanh vùng khoanh tay để không bao giờ tráo cột d (Hậu) / e (Vua)
+    local forcedFlip = nil
+    local pgui = localPlayer and localPlayer:FindFirstChild("PlayerGui")
+    if pgui and rect then
+        local okD, descs = pcall(function() return pgui:GetDescendants() end)
+        if okD and type(descs) == "table" then
+            local padX, padY = rect.w * 0.14, rect.h * 0.14
+            local y1, y8, xa, xh = nil, nil, nil, nil
+            for _, d in ipairs(descs) do
+                if not isOwnGui(d) and d:IsA("TextLabel") and isInstanceVisible(d) and isTextVisiblyRendered(d) then
+                    local okT, txt = pcall(function() return d.Text end)
+                    if okT and type(txt) == "string" then
+                        local t = txt:match("^%s*(.-)%s*$"):lower()
+                        if t == "1" or t == "8" or t == "a" or t == "h" then
+                            local pos = toScreenPos(d)
+                            local sz = d.AbsoluteSize
+                            local cx, cy = pos.X + sz.X * 0.5, pos.Y + sz.Y * 0.5
+                            if sz.X <= rect.w * 0.12 and sz.Y <= rect.h * 0.12
+                                and cx >= rect.x - padX and cx <= rect.x + rect.w + padX
+                                and cy >= rect.y - padY and cy <= rect.y + rect.h + padY then
+                                if t == "1" and cx < rect.x + rect.w * 0.35 then y1 = cy
+                                elseif t == "8" and cx < rect.x + rect.w * 0.35 then y8 = cy
+                                elseif t == "a" and cy > rect.y + rect.h * 0.65 then xa = cx
+                                elseif t == "h" and cy > rect.y + rect.h * 0.65 then xh = cx end
+                            end
+                        end
+                    end
+                end
+            end
+            if y1 and y8 and math.abs(y1 - y8) > rect.h * 0.4 then
+                forcedFlip = (y1 < y8)
+            elseif xa and xh and math.abs(xa - xh) > rect.w * 0.4 then
+                forcedFlip = (xh < xa)
+            end
+        end
+    end
+
+    local function buildBaseMap(sMap)
+        local bm = {}
+        local conflicts = {}
+        for sig, p in pairs(sMap) do
+            local bs = sig:match("^(.-)|")
+            if bs then
+                if bm[bs] and bm[bs] ~= p then conflicts[bs] = true
+                else bm[bs] = p end
+            end
+        end
+        for bs in pairs(conflicts) do bm[bs] = nil end
+        return bm
+    end
+
+    local function buildAndValidate(sMap, bMap, isFlipped)
         local board = {}
         for i = 1, 64 do board[i] = 0 end
         local decoded, unknown = 0, 0
@@ -2607,6 +2849,9 @@ local function decodeSpriteBoard(rect, gridRows, myColor, turn)
                 local sig = spriteGrid[r] and spriteGrid[r][c]
                 if sig then
                     local p = sMap[sig]
+                    if (not p) and bMap and baseGrid and baseGrid[r] and baseGrid[r][c] then
+                        p = bMap[baseGrid[r][c]]
+                    end
                     if p then
                         local rank = isFlipped and r or (9 - r)
                         local file = isFlipped and (9 - c) or c
@@ -2620,7 +2865,8 @@ local function decodeSpriteBoard(rect, gridRows, myColor, turn)
         end
         if decoded < 2 then return nil, nil, "Chưa đủ quân giải mã" end
         if unknown > 2 then return nil, nil, "Có " .. tostring(unknown) .. " ảnh quân chưa học được" end
-        local fen = ChessHintEngine.boardToFEN(board, turn, 0, 0)
+        local castling = computeHomeCastling(board)
+        local fen = ChessHintEngine.boardToFEN(board, turn, castling, 0)
         local st, err = ChessHintEngine.parseFEN(fen, true)
         if not st then return nil, nil, err end
         return fen, st, nil
@@ -2628,7 +2874,7 @@ local function decodeSpriteBoard(rect, gridRows, myColor, turn)
 
     -- Dùng map đã học trước đó nếu vẫn khớp sạch
     if SpriteLearner.map and SpriteLearner.learnedCount >= 8 then
-        local fen, st = buildAndValidate(SpriteLearner.map, SpriteLearner.isFlipped)
+        local fen, st = buildAndValidate(SpriteLearner.map, SpriteLearner.baseMap, SpriteLearner.isFlipped)
         if fen and st then
             SpriteLearner.failStreak = 0
             local summary = {
@@ -2640,7 +2886,7 @@ local function decodeSpriteBoard(rect, gridRows, myColor, turn)
                 isFlipped = SpriteLearner.isFlipped,
                 rect = rect,
                 named = false,
-                layoutKind = "sprite-learned-" .. tostring(SpriteLearner.learnedCount),
+                layoutKind = "sprite-" .. tostring(SpriteLearner.lastDebugKind) .. "-" .. tostring(SpriteLearner.learnedCount),
                 spriteCount = SpriteLearner.learnedCount,
             }
             return fen, summary, keptCount, uniqueCount
@@ -2652,12 +2898,14 @@ local function decodeSpriteBoard(rect, gridRows, myColor, turn)
         end
     end
 
-    -- Học mới từ vị trí quân đầu/mở cuộc
-    local newMap, isFlipped, learnedTypes = learnSpritesFromHomePositions(spriteGrid, myColor)
+    -- Học mới từ vị trí mở cuộc (Vua neo tại cột e: e1/e8)
+    local newMap, isFlipped, learnedTypes = learnSpritesFromHomePositions(spriteGrid, myColor, forcedFlip)
     if newMap then
-        local fen, st = buildAndValidate(newMap, isFlipped)
+        local newBase = buildBaseMap(newMap)
+        local fen, st = buildAndValidate(newMap, newBase, isFlipped)
         if fen and st then
             SpriteLearner.map = newMap
+            SpriteLearner.baseMap = newBase
             SpriteLearner.isFlipped = isFlipped
             SpriteLearner.learnedCount = learnedTypes
             SpriteLearner.failStreak = 0
@@ -2670,7 +2918,7 @@ local function decodeSpriteBoard(rect, gridRows, myColor, turn)
                 isFlipped = isFlipped,
                 rect = rect,
                 named = false,
-                layoutKind = "sprite-learned-" .. tostring(learnedTypes),
+                layoutKind = "sprite-" .. tostring(SpriteLearner.lastDebugKind) .. "-" .. tostring(learnedTypes),
                 spriteCount = learnedTypes,
             }
             return fen, summary, keptCount, uniqueCount
@@ -2919,11 +3167,15 @@ local function readBoardFromGuiRect(rect)
         end
     end
 
+    local modeLabel = (SpriteLearner.lastDebugKind == "vp" and "3D Viewport")
+        or (SpriteLearner.lastDebugKind == "txt" and "Glyph chữ")
+        or "ảnh"
+
     if mapped == 0 then
         if keptCount and keptCount >= 2 then
-            return nil, string.format("Thấy %d ảnh quân (%d loại) trong vùng chọn — chưa học đủ 12 quân (bấm F9 xem)", keptCount, uniqueCount or 0), nil, nil
+            return nil, string.format("Thấy %d %s (%d loại) — chưa học đủ 12 quân (bấm Debug xem F9)", keptCount, modeLabel, uniqueCount or 0), nil, nil
         end
-        return nil, bestErr or "Không nhận diện được quân GUI trong vùng vừa chọn (bấm F9 xem)", nil, nil
+        return nil, bestErr or "Không nhận diện được quân GUI trong vùng vừa khoanh (bấm Debug F9)", nil, nil
     end
 
     local isFlipped = detectBoardFlip(rect, rawGrid, myColor)
@@ -2937,17 +3189,21 @@ local function readBoardFromGuiRect(rect)
         end
     end
 
-    local draftFen = ChessHintEngine.boardToFEN(board, turn, 0, 0)
+    -- Không trả bản nháp rác (<4 quân hoặc thiếu vua) vào ô FEN như 8/8/8/8/8/8/8/1N6
     if mapped < 4 then
-        return nil, string.format("Chỉ đọc được %d quân rời (nghi nhiễu — đã chặn để tránh gợi ý sai)", mapped), draftFen, nil
+        if keptCount and keptCount >= 2 then
+            return nil, string.format("Thấy %d %s (%d loại), chỉ có %d nhãn rời — chưa học đủ quân (xem F9)", keptCount, modeLabel, uniqueCount or 0, mapped), nil, nil
+        end
+        return nil, string.format("Chỉ đọc được %d quân rời (nghi nhiễu — đã chặn gợi ý ảo)", mapped), nil, nil
     end
     if conflicts > mapped * 0.25 then
-        return nil, string.format("Phát hiện %d ô bị chồng quân (đã chặn để tránh gợi ý sai)", conflicts), draftFen, nil
+        return nil, string.format("Phát hiện %d ô bị chồng quân (đã chặn để tránh gợi ý sai)", conflicts), nil, nil
     end
 
+    local draftFen = ChessHintEngine.boardToFEN(board, turn, computeHomeCastling(board), 0)
     local st, err = ChessHintEngine.parseFEN(draftFen, true)
     if not st then
-        return nil, "Bản nháp GUI chưa hợp lệ: " .. tostring(err), draftFen, nil
+        return nil, "Bản nháp GUI chưa hợp lệ: " .. tostring(err) .. " (Vua phải ở cột e khi mở cuộc)", nil, nil
     end
 
     local summary = {
@@ -3199,9 +3455,18 @@ local function debugScanGame()
         else
             print("[GUI VÙNG CHỌN] CHƯA ĐỌC ĐƯỢC QUÂN:", tostring(rerr))
         end
-        local _, kept, uniq, samples = collectSpriteGrid(targetRect, nil)
-        print(string.format("[SPRITE SCAN] Giữ lại %d ô có ảnh | %d chữ ký riêng | đã học %d/12",
-            kept or 0, uniq or 0, SpriteLearner.learnedCount or 0))
+        local sGrid, kept, uniq, samples = collectSpriteGrid(targetRect, nil)
+        print(string.format("[SPRITE SCAN] mode=%s | Giữ lại %d ô | %d chữ ký riêng | đã học %d/12",
+            tostring(SpriteLearner.lastDebugKind), kept or 0, uniq or 0, SpriteLearner.learnedCount or 0))
+        if sGrid then
+            local e1n = sGrid[8] and sGrid[8][5]
+            local e8n = sGrid[1] and sGrid[1][5]
+            local e1f = sGrid[1] and sGrid[1][4]
+            local e8f = sGrid[8] and sGrid[8][4]
+            print(string.format("  [Neo Vua cột e] normal(e1=%s, e8=%s) | flipped(e1=%s, e8=%s)",
+                e1n and e1n:sub(1, 24) or "nil", e8n and e8n:sub(1, 24) or "nil",
+                e1f and e1f:sub(1, 24) or "nil", e8f and e8f:sub(1, 24) or "nil"))
+        end
         if samples then
             for i = 1, math.min(12, #samples) do
                 local s = samples[i]
