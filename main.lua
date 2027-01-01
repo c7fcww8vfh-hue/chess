@@ -1,14 +1,13 @@
 --[[
-    ngphu hub - Chess Hint v7 (Fix Lỗi FEN)
-    - Sửa triệt để lỗi "Lỗi FEN: FEN phải 8 hàng" (chặn hoàn toàn chuỗi rác khi quét)
-    - Thêm bộ lọc/chuẩn hóa extractFEN() + validate nghiêm ngặt (vua, số cột, tốt hàng 1/8)
-    - Đọc bàn cờ đa tầng:
-        1) Game FEN thật (StringValue / Attribute / Text tên chứa "fen"), cache đúng Instance
-        2) Đọc bàn cờ 2D GUI trực tiếp trong PlayerGui (chạy tốt trên mobile/Delta, không cần getpixelcolor)
-        3) OCR pixel (chỉ chạy khi executor hỗ trợ getpixelcolor/getPixelColor)
-    - Sửa lỗi "Phân tích FEN" bị treo "Đang tính..." khi Gợi ý đang TẮT
-    - Sửa lỗi giữ lại stats cũ / lưu nhầm FEN lỗi vào cache lastFenProcessed
-    - Sửa lỗi kéo khung menu bị nhảy về góc trái trên
+    ngphu hub - Chess Hint v8 (Tự khoanh vùng + Chặn gợi ý nước không tồn tại)
+    - Tự động khoanh vùng bàn cờ 2D GUI trên PlayerGui (không cần Calibrate tay, hỗ trợ mobile/Delta)
+    - Sửa triệt để lỗi đọc nhầm nhãn chữ rác thành bàn cờ ảo (vd k7/8/8/8/8/8/K2Q4/8 -> d2 -> d6)
+    - Sửa lỗi khớp nhầm từ khóa quân cờ tiếng Việt ("ma" trong "image", "xe" trong "pixel", ...)
+    - Sửa lỗi lệch tọa độ GuiInset (IgnoreGuiInset) khi khoanh vùng và vẽ khung gợi ý
+    - Tự nhận diện hướng bàn cờ (Trắng/Đen bị lật) theo tên ô, nhãn 1-8/a-h và màu quân người chơi
+    - Kiểm tra nghiêm ngặt tính hợp lệ bàn cờ (số quân, tốt, quân phong cấp, vua đối phương không đang bị chiếu)
+    - Xác minh nước gợi ý bằng verifyMove() trước khi hiển thị + tô sáng trực tiếp ô đi/đến trên bàn
+    - Đọc bàn cờ đa tầng: Game FEN -> Tự khoanh vùng GUI 64 ô -> Vùng chọn thủ công (đã kiểm định) -> OCR
 ]]
 
 local okRun, errRun = pcall(function()
@@ -101,6 +100,7 @@ local ChessHintEngine = (function()
         if #ranks~=8 then return nil,"FEN phải 8 hàng (nhận "..#ranks..")" end
         local wk,bk = 0,0
         local totalPieces = 0
+        local counts = {[1]={0,0,0,0,0,0}, [-1]={0,0,0,0,0,0}}
         for i=1,8 do
             local rs = ranks[i]; local rank = 9-i; local file = 1
             for j=1,#rs do
@@ -119,6 +119,9 @@ local ChessHintEngine = (function()
                     local sq = toSq(file,rank)
                     board[sq]=p
                     totalPieces = totalPieces + 1
+                    local col = pieceColor(p)
+                    local ap = absPiece(p)
+                    counts[col][ap] = counts[col][ap] + 1
                     if p==PIECE_K then
                         if wk~=0 then return nil,"Nhiều vua Trắng" end
                         wk=sq
@@ -132,8 +135,18 @@ local ChessHintEngine = (function()
             if file~=9 then return nil,"Hàng "..rank.." thiếu cột" end
         end
         if wk==0 or bk==0 then return nil,"Thiếu vua" end
-        if strict and (totalPieces<2 or totalPieces>32) then
-            return nil,"Số quân không hợp lệ ("..totalPieces..")"
+        if strict then
+            if totalPieces<2 or totalPieces>32 then
+                return nil,"Số quân không hợp lệ ("..totalPieces..")"
+            end
+            for _, col in ipairs({1, -1}) do
+                local c = counts[col]
+                local sideTotal = c[1]+c[2]+c[3]+c[4]+c[5]+c[6]
+                if sideTotal > 16 then return nil,"Một bên vượt quá 16 quân" end
+                if c[1] > 8 then return nil,"Một bên vượt quá 8 tốt" end
+                local extra = math.max(0, c[5]-1) + math.max(0, c[4]-2) + math.max(0, c[3]-2) + math.max(0, c[2]-2)
+                if extra > (8 - c[1]) then return nil,"Số quân phong cấp không hợp lý" end
+            end
         end
         local ts = parts[2]:lower(); local turn
         if ts=="w" then turn=1 elseif ts=="b" then turn=-1 else return nil,"Lượt đi sai" end
@@ -158,12 +171,20 @@ local ChessHintEngine = (function()
                 if er==3 or er==6 then ep = parsed end
             end
         end
-        return {
+        local state = {
             board=board, turn=turn, castling=castling, ep=ep,
             halfmove=tonumber(parts[5]) or 0,
             fullmove=tonumber(parts[6]) or 1,
             kingSq={[1]=wk,[-1]=bk},
-        }, nil
+            pieceCount=totalPieces,
+            whiteCount=counts[1][1]+counts[1][2]+counts[1][3]+counts[1][4]+counts[1][5]+counts[1][6],
+            blackCount=counts[-1][1]+counts[-1][2]+counts[-1][3]+counts[-1][4]+counts[-1][5]+counts[-1][6],
+        }
+        if strict and E._checkOpponentKing then
+            local okOpp, oppErr = E._checkOpponentKing(state)
+            if not okOpp then return nil, oppErr end
+        end
+        return state, nil
     end
 
     -- Trích xuất & xác thực FEN hợp lệ từ bất kỳ chuỗi nào (kể cả JSON, attribute, text có dấu ngoặc...)
@@ -669,6 +690,49 @@ local ChessHintEngine = (function()
         }
     end
 
+    E.toSq = toSq
+    E.sqFile = sqFile
+    E.sqRank = sqRank
+    E.sqName = sqName
+    E.parseSqName = parseSqName
+    E.isSquareAttacked = isSquareAttacked
+    E.generateLegalMoves = generateLegalMoves
+
+    function E._checkOpponentKing(state)
+        local opp = -state.turn
+        if isSquareAttacked(state, state.kingSq[opp], state.turn) then
+            return false, "Bàn cờ không hợp lệ (vua đối phương đang bị chiếu)"
+        end
+        return true, nil
+    end
+
+    function E.verifyMove(state, fromStr, toStr, promoChar)
+        if not state or not fromStr or not toStr then return false, "Thiếu thông tin nước đi" end
+        local fromSq = parseSqName(fromStr)
+        local toSqIdx = parseSqName(toStr)
+        if not fromSq or not toSqIdx then return false, "Tọa độ ô không hợp lệ" end
+        local piece = state.board[fromSq]
+        if not piece or piece == 0 then
+            return false, "Ô đi " .. tostring(fromStr) .. " không có quân"
+        end
+        if pieceColor(piece) ~= state.turn then
+            return false, "Quân ở " .. tostring(fromStr) .. " không đúng lượt đi"
+        end
+        local wantPromo = nil
+        if promoChar and promoChar ~= "" then
+            local pMap = {q=PIECE_Q, r=PIECE_R, b=PIECE_B, n=PIECE_N}
+            wantPromo = pMap[promoChar:lower()]
+        end
+        local legalMoves = generateLegalMoves(state, false)
+        for i = 1, #legalMoves do
+            local mv = legalMoves[i]
+            if mv.from == fromSq and mv.to == toSqIdx and (mv.promo or nil) == wantPromo then
+                return true, nil
+            end
+        end
+        return false, "Nước đi " .. tostring(fromStr) .. "->" .. tostring(toStr) .. " không hợp lệ"
+    end
+
     return E
 end)()
 
@@ -678,10 +742,11 @@ end)()
 local Players = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local UserInputService = game:GetService("UserInputService")
+local GuiService = game:GetService("GuiService")
 local CoreGui = game:GetService("CoreGui")
 local localPlayer = Players.LocalPlayer
 
-local GUI_NAME = "NgphuHubChessHintGui_v7"
+local GUI_NAME = "NgphuHubChessHintGui_v8"
 local PROMO_NAMES_VI = {q="Hậu", r="Xe", b="Tượng", n="Mã"}
 
 for _, parent in ipairs({CoreGui, localPlayer and localPlayer:FindFirstChild("PlayerGui")}) do
@@ -692,6 +757,7 @@ for _, parent in ipairs({CoreGui, localPlayer and localPlayer:FindFirstChild("Pl
             "NgphuHubChessHintGui_v5",
             "NgphuHubChessHintGui_v6",
             "NgphuHubChessHintGui_v7",
+            "NgphuHubChessHintGui_v8",
         }) do
             local old = parent:FindFirstChild(name)
             if old then pcall(function() old:Destroy() end) end
@@ -715,6 +781,32 @@ local screenGui = create("ScreenGui",{
     ZIndexBehavior=Enum.ZIndexBehavior.Sibling,
 }, guiParent)
 
+-- Lớp overlay không chặn click: khung tự khoanh vùng & tô sáng ô đi/đến
+local boardOutline = create("Frame",{
+    Name="KhungTuKhoanhVung", Size=UDim2.new(0,0,0,0),
+    BackgroundTransparency=1, BorderSizePixel=0,
+    Visible=false, Active=false, ZIndex=2,
+}, screenGui)
+local boardOutlineStroke = create("UIStroke",{
+    Color=Color3.fromRGB(68, 224, 148), Thickness=2, Transparency=0.15,
+}, boardOutline)
+
+local moveFromBox = create("Frame",{
+    Name="OFromHighlight", Size=UDim2.new(0,0,0,0),
+    BackgroundColor3=Color3.fromRGB(255, 214, 70),
+    BackgroundTransparency=0.62, BorderSizePixel=0,
+    Visible=false, Active=false, ZIndex=3,
+}, screenGui)
+create("UIStroke",{Color=Color3.fromRGB(255, 232, 120), Thickness=2}, moveFromBox)
+
+local moveToBox = create("Frame",{
+    Name="OToHighlight", Size=UDim2.new(0,0,0,0),
+    BackgroundColor3=Color3.fromRGB(68, 228, 140),
+    BackgroundTransparency=0.58, BorderSizePixel=0,
+    Visible=false, Active=false, ZIndex=3,
+}, screenGui)
+create("UIStroke",{Color=Color3.fromRGB(130, 250, 185), Thickness=2.2}, moveToBox)
+
 -- ============================================================
 -- NÚT TRÒN NỔI (KÉO ĐƯỢC)
 -- ============================================================
@@ -726,7 +818,7 @@ local openBtn = create("TextButton",{
     TextColor3=Color3.fromRGB(242,245,252),
     Font=Enum.Font.GothamBold, TextSize=22,
     Text="♟",
-    AutoButtonColor=true,
+    AutoButtonColor=true, ZIndex=8,
 }, screenGui)
 create("UICorner",{CornerRadius=UDim.new(1,0)},openBtn)
 create("UIStroke",{Color=Color3.fromRGB(82,130,235),Thickness=1.6},openBtn)
@@ -739,7 +831,7 @@ local panel = create("Frame",{
     Size=UDim2.new(0,240,0,356),
     Position=UDim2.new(0.5,-120,0.5,-178),
     BackgroundColor3=Color3.fromRGB(20,22,30),
-    Visible=false, Active=true,
+    Visible=false, Active=true, ZIndex=8,
 }, screenGui)
 create("UICorner",{CornerRadius=UDim.new(0,12)},panel)
 create("UIStroke",{Color=Color3.fromRGB(72,82,110),Thickness=1.2},panel)
@@ -756,7 +848,7 @@ create("Frame",{
 }, header)
 create("TextLabel",{
     Size=UDim2.new(1,-70,1,0), Position=UDim2.new(0,10,0,0),
-    BackgroundTransparency=1, Text="ngphu hub v7",
+    BackgroundTransparency=1, Text="ngphu hub v8",
     TextColor3=Color3.fromRGB(245,247,255),
     TextXAlignment=Enum.TextXAlignment.Left,
     Font=Enum.Font.GothamBold, TextSize=14,
@@ -843,14 +935,32 @@ create("UICorner",{CornerRadius=UDim.new(0,5)},fenBox)
 create("UIPadding",{PaddingLeft=UDim.new(0,6),PaddingRight=UDim.new(0,6)},fenBox)
 create("UIStroke",{Color=Color3.fromRGB(58,65,86),Thickness=1},fenBox)
 
-local calibrateBtn = create("TextButton",{
-    Name="NutCalibrate", Size=UDim2.new(1,-16,0,26),
+local regionRow = create("Frame",{
+    Name="HangKhoanhVung", Size=UDim2.new(1,-16,0,26),
     Position=UDim2.new(0,8,0,182),
+    BackgroundTransparency=1,
+}, panel)
+create("UIListLayout",{
+    FillDirection=Enum.FillDirection.Horizontal,
+    Padding=UDim.new(0,4),
+}, regionRow)
+
+local autoRegionBtn = create("TextButton",{
+    Name="NutTuKhoanhVung", Size=UDim2.new(0.58,-2,1,0),
     BackgroundColor3=Color3.fromRGB(62,128,224),
     TextColor3=Color3.fromRGB(255,255,255),
-    Font=Enum.Font.GothamBold, TextSize=11,
-    Text="Chọn vùng bàn cờ (Calibrate)",
-}, panel)
+    Font=Enum.Font.GothamBold, TextSize=10,
+    Text="Tự khoanh vùng",
+}, regionRow)
+create("UICorner",{CornerRadius=UDim.new(0,6)},autoRegionBtn)
+
+local calibrateBtn = create("TextButton",{
+    Name="NutCalibrate", Size=UDim2.new(0.42,-2,1,0),
+    BackgroundColor3=Color3.fromRGB(52,60,82),
+    TextColor3=Color3.fromRGB(230,236,248),
+    Font=Enum.Font.GothamSemibold, TextSize=10,
+    Text="Khoanh tay",
+}, regionRow)
 create("UICorner",{CornerRadius=UDim.new(0,6)},calibrateBtn)
 
 local analyzeBtn = create("TextButton",{
@@ -1086,7 +1196,7 @@ closeBtn.MouseButton1Click:Connect(function()
 end)
 
 -- ============================================================
--- PHẦN 4: ĐỌC BÀN CỜ ĐA TẦNG (Game FEN -> 2D GUI -> Pixel OCR)
+-- PHẦN 4: ĐỌC BÀN CỜ ĐA TẦNG (Game FEN -> Tự khoanh vùng GUI 64 ô -> Vùng chọn -> OCR)
 -- ============================================================
 local function isOwnGui(inst)
     if not inst then return false end
@@ -1104,6 +1214,41 @@ local function isInstanceVisible(inst)
         cur = cur.Parent
     end
     return true
+end
+
+local function getGuiInset()
+    local ok, tl = pcall(function()
+        local a = GuiService:GetGuiInset()
+        return a
+    end)
+    if ok and tl then return tl end
+    return Vector2.new(0, 0)
+end
+
+local function getOwnerScreenGui(inst)
+    local cur = inst
+    while cur do
+        if cur:IsA("ScreenGui") then return cur end
+        cur = cur.Parent
+    end
+    return nil
+end
+
+-- Chuyển AbsolutePosition của bất kỳ GuiObject nào sang hệ tọa độ screenGui (IgnoreGuiInset = true)
+local function toScreenPos(guiObj)
+    local pos = guiObj.AbsolutePosition
+    local sg = getOwnerScreenGui(guiObj)
+    if sg and not sg.IgnoreGuiInset then
+        local inset = getGuiInset()
+        return Vector2.new(pos.X + inset.X, pos.Y + inset.Y)
+    end
+    return Vector2.new(pos.X, pos.Y)
+end
+
+-- Chuyển UserInputService input.Position sang hệ tọa độ screenGui (IgnoreGuiInset = true)
+local function inputToScreenPos(pos)
+    local inset = getGuiInset()
+    return Vector2.new(pos.X + inset.X, pos.Y + inset.Y)
 end
 
 local function getScanContainers()
@@ -1163,11 +1308,10 @@ local function readCachedGameFEN()
     end
 
     local cleanFen = raw and ChessHintEngine.extractFEN(raw, false)
-    if cleanFen then
+    if cleanFen and ChessHintEngine.parseFEN(cleanFen, true) then
         return cleanFen
     end
 
-    -- Cache không còn chứa FEN hợp lệ (vd reset ván) -> xóa cache để quét lại
     GameFEN.cachedInst = nil
     GameFEN.cachedType = nil
     GameFEN.cachedAttrName = nil
@@ -1195,7 +1339,7 @@ local function findGameFEN(forceScan)
                         local okV, v = pcall(function() return d.Value end)
                         if okV and type(v) == "string" and v:find("/", 1, true) then
                             local clean = ChessHintEngine.extractFEN(v, false)
-                            if clean then
+                            if clean and ChessHintEngine.parseFEN(clean, true) then
                                 local sc = scoreFENCandidate(d.Name, clean, true, entry.bonus)
                                 if sc > bestScore then
                                     bestFen, bestScore, bestInst, bestType, bestAttr = clean, sc, d, "StringValue", nil
@@ -1206,7 +1350,7 @@ local function findGameFEN(forceScan)
                         local okT, v = pcall(function() return d.Text end)
                         if okT and type(v) == "string" and v:find("/", 1, true) then
                             local clean = ChessHintEngine.extractFEN(v, false)
-                            if clean then
+                            if clean and ChessHintEngine.parseFEN(clean, true) then
                                 local sc = scoreFENCandidate(d.Name, clean, false, entry.bonus)
                                 if sc > bestScore then
                                     bestFen, bestScore, bestInst, bestType, bestAttr = clean, sc, d, "Text", nil
@@ -1220,7 +1364,7 @@ local function findGameFEN(forceScan)
                         for k, v in pairs(attrs) do
                             if type(v) == "string" and v:find("/", 1, true) then
                                 local clean = ChessHintEngine.extractFEN(v, false)
-                                if clean then
+                                if clean and ChessHintEngine.parseFEN(clean, true) then
                                     local sc = scoreFENCandidate(k, clean, true, entry.bonus)
                                     if sc > bestScore then
                                         bestFen, bestScore, bestInst, bestType, bestAttr = clean, sc, d, "Attribute", k
@@ -1243,123 +1387,245 @@ local function findGameFEN(forceScan)
     return nil, nil
 end
 
--- ---------- TẦNG 2: ĐỌC BÀN CỜ 2D GUI TRỰC TIẾP TRONG PLAYERGUI ----------
+-- ---------- TẦNG 2: ĐỌC BÀN CỜ 2D GUI & TỰ KHOANH VÙNG TRỰC TIẾP TRONG PLAYERGUI ----------
 local UNICODE_TO_PIECE = {
     ["♙"]=1, ["♘"]=2, ["♗"]=3, ["♖"]=4, ["♕"]=5, ["♔"]=6,
     ["♟"]=-1,["♞"]=-2,["♝"]=-3,["♜"]=-4,["♛"]=-5,["♚"]=-6,
 }
-local PIECE_WORD_TO_TYPE = {
+local PIECE_WORD_EXACT = {
     pawn=1, knight=2, bishop=3, rook=4, queen=5, king=6,
     tot=1, ma=2, tuong=3, xe=4, hau=5, vua=6,
-    p=1, n=2, b=3, r=4, q=5, k=6,
 }
 local SINGLE_PIECE_CODE = {
     P=1,N=2,B=3,R=4,Q=5,K=6,
     p=-1,n=-2,b=-3,r=-4,q=-5,k=-6,
 }
+local SHORT_PIECE_MAP = {p=1, n=2, b=3, r=4, q=5, k=6}
+
+local IGNORE_NAME_TOKENS = {
+    avatar=true, profile=true, eval=true, evalbar=true, chat=true,
+    clock=true, timer=true, coord=true, coords=true, coordinate=true,
+    notation=true, captured=true, taken=true, graveyard=true,
+    history=true, movehistory=true, scoreboard=true, badge=true,
+}
+
+-- Tách token theo dấu phân cách VÀ camelCase (vd "WhiteKnight_Img" -> {"white","knight","img"})
+local function splitTokens(str)
+    local spaced = tostring(str or ""):gsub("(%l)(%u)", "%1 %2"):gsub("(%u+)(%u%l)", "%1 %2")
+    local tokens = {}
+    for tok in spaced:lower():gmatch("[a-z]+") do
+        tokens[#tokens+1] = tok
+    end
+    return tokens
+end
+
+local function isIgnoredUiName(name)
+    local toks = splitTokens(name)
+    for i = 1, #toks do
+        if IGNORE_NAME_TOKENS[toks[i]] then return true end
+    end
+    return false
+end
 
 local function parsePieceColorString(str)
     if type(str) ~= "string" then return nil end
-    local l = str:lower()
-    if l == "w" or l == "white" or l == "light" or l:find("trắng") or l:find("trang") then return 1 end
-    if l == "b" or l == "black" or l == "dark" or l:find("đen") or l:find("den") then return -1 end
+    local l = str:match("^%s*(.-)%s*$"):lower()
+    if l == "w" or l == "white" or l == "light" or l == "trang" or l == "trắng" or l == "1" then return 1 end
+    if l == "b" or l == "black" or l == "dark" or l == "den" or l == "đen" or l == "-1" or l == "2" then return -1 end
     return nil
 end
 
-local function parsePieceString(str, allowSingleChar)
-    if type(str) ~= "string" or str == "" then return nil end
-    if UNICODE_TO_PIECE[str] then return UNICODE_TO_PIECE[str] end
+-- Phân tích chuỗi quân cờ an toàn (khớp ranh giới từ, KHÔNG khớp "ma" trong "image" hay "xe" trong "pixel")
+-- Trả về: (pieceValue, kind)
+local function parsePieceString(str, allowSingleChar, allowCompactTwo)
+    if type(str) ~= "string" or str == "" then return nil, nil end
+    if UNICODE_TO_PIECE[str] then return UNICODE_TO_PIECE[str], "unicode" end
     for sym, p in pairs(UNICODE_TO_PIECE) do
-        if str:find(sym, 1, true) then return p end
+        if str:find(sym, 1, true) then return p, "unicode" end
     end
     local trimmed = str:match("^%s*(.-)%s*$")
+    if trimmed == "" or #trimmed > 64 then return nil, nil end
+
+    -- Ký tự đơn (P,N,B,R,Q,K,p,n,b,r,q,k) chỉ cho phép khi được bật rõ ràng
     if allowSingleChar and #trimmed == 1 and SINGLE_PIECE_CODE[trimmed] then
-        return SINGLE_PIECE_CODE[trimmed]
+        return SINGLE_PIECE_CODE[trimmed], "char"
     end
-    -- Dạng wP, bK, WP, bk...
-    local c1, p1 = trimmed:match("^([wbWB])([pnbrqkPNBRQK])$")
-    if c1 and p1 then
-        local color = (c1:lower() == "w") and 1 or -1
-        local ptype = PIECE_WORD_TO_TYPE[p1:lower()]
-        if ptype then return color * ptype end
-    end
-    -- Dạng Pw, Kb...
-    local p2, c2 = trimmed:match("^([pnbrqkPNBRQK])[_%-]?([wbWB])$")
-    if p2 and c2 and #trimmed <= 3 then
-        local color = (c2:lower() == "w") and 1 or -1
-        local ptype = PIECE_WORD_TO_TYPE[p2:lower()]
-        if ptype then return color * ptype end
-    end
-    -- Dạng white_pawn, BlackKnight, w-queen...
-    local l = trimmed:lower()
-    local color = nil
-    if l:match("^white[_%-%s]") or l:match("[_%-%s/]white") or l:match("^light[_%-%s]") or l:match("^w[_%-]") then
-        color = 1
-    elseif l:match("^black[_%-%s]") or l:match("[_%-%s/]black") or l:match("^dark[_%-%s]") or l:match("^b[_%-]") then
-        color = -1
-    end
-    if color then
-        for word, ptype in pairs(PIECE_WORD_TO_TYPE) do
-            if #word > 1 and l:find(word, 1, true) then
-                return color * ptype
+
+    -- Dạng ngắn gọn: wP, bK, WP, bk, w_p, Pw, Kb...
+    if allowCompactTwo ~= false then
+        local c1, p1 = trimmed:match("^([wbWB])[_%-]?([pnbrqkPNBRQK])$")
+        if c1 and p1 then
+            local ptype = SHORT_PIECE_MAP[p1:lower()]
+            if ptype then
+                -- Tránh khớp nhầm chuỗi "bb" viết thường trừ khi đến từ attr/ô cờ đã kiểm chứng
+                if trimmed == "bb" and not allowSingleChar then
+                    return nil, nil
+                end
+                local color = (c1:lower() == "w") and 1 or -1
+                return color * ptype, "name"
             end
         end
-        local shortP = l:match("[_%-%s/]([pnbrqk])$")
-        if shortP and PIECE_WORD_TO_TYPE[shortP] then
-            return color * PIECE_WORD_TO_TYPE[shortP]
+        local p2, c2 = trimmed:match("^([pnbrqkPNBRQK])[_%-]?([wbWB])$")
+        if p2 and c2 and #trimmed <= 3 then
+            local ptype = SHORT_PIECE_MAP[p2:lower()]
+            if ptype then
+                if trimmed == "bb" and not allowSingleChar then
+                    return nil, nil
+                end
+                local color = (c2:lower() == "w") and 1 or -1
+                return color * ptype, "name"
+            end
         end
     end
-    return nil
+
+    -- Khớp chính xác theo ranh giới token (chặn lỗi "ma" trong "image", "xe" trong "pixel", "tot" trong "total")
+    local tokens = splitTokens(trimmed)
+    local color, ptype = nil, nil
+    for i = 1, #tokens do
+        local t = tokens[i]
+        if t == "white" or t == "light" or t == "trang" or (t == "w" and #tokens >= 2) then
+            color = 1
+        elseif t == "black" or t == "dark" or t == "den" or (t == "b" and #tokens >= 2) then
+            color = -1
+        elseif PIECE_WORD_EXACT[t] then
+            ptype = PIECE_WORD_EXACT[t]
+        end
+    end
+    if color and ptype then
+        return color * ptype, "name"
+    end
+    return nil, nil
 end
 
-local function detectPieceOnInstance(inst)
-    if not inst then return nil end
-    -- 1. Text unicode hoặc ký tự quân duy nhất (bỏ qua nhãn tọa độ cột "b")
-    if inst:IsA("TextLabel") or inst:IsA("TextButton") then
-        local ok, txt = pcall(function() return inst.Text end)
-        if ok and type(txt) == "string" and txt ~= "" then
-            local nl = inst.Name:lower()
-            local isCoord = nl:find("coord") or nl:find("file") or nl:find("rank") or nl:find("notation") or nl:find("label_b")
-            if not isCoord then
-                local trimmed = txt:match("^%s*(.-)%s*$")
-                local allowSingle = (trimmed ~= "b") or nl:find("piece") or nl:find("bishop") or nl:find("icon")
-                local p = parsePieceString(txt, allowSingle)
-                if p then return p end
+local function isTextVisiblyRendered(inst)
+    local ok, tr = pcall(function() return inst.TextTransparency end)
+    if ok and type(tr) == "number" and tr >= 0.98 then return false end
+    return true
+end
+
+local function isImageVisiblyRendered(inst)
+    local okImg, img = pcall(function() return inst.Image end)
+    if not okImg or type(img) ~= "string" or img == "" then return false end
+    local okTr, tr = pcall(function() return inst.ImageTransparency end)
+    if okTr and type(tr) == "number" and tr >= 0.98 then return false end
+    return true
+end
+
+local function detectPieceFromAttributes(inst)
+    local attrs = safeGetAttributes(inst)
+    if not attrs then return nil, nil end
+    local attrType, attrColor = nil, nil
+    for k, v in pairs(attrs) do
+        local kl = tostring(k):lower()
+        if type(v) == "string" then
+            if kl == "piece" or kl == "piececode" or kl == "fenchar" or kl == "symbol" or kl == "code" then
+                local p = parsePieceString(v, true, true)
+                if p then return p, "attr" end
+                attrType = PIECE_WORD_EXACT[v:lower()] or attrType
+            elseif kl == "type" or kl == "kind" or kl == "role" or kl == "piecetype" then
+                local vl = v:lower()
+                attrType = PIECE_WORD_EXACT[vl] or SHORT_PIECE_MAP[vl] or attrType
+            elseif kl == "color" or kl == "side" or kl == "team" or kl == "piececolor" then
+                attrColor = parsePieceColorString(v) or attrColor
+            end
+        elseif type(v) == "number" then
+            if (kl == "piece" or kl == "piececode") and v >= -6 and v <= 6 and v ~= 0 and math.floor(v) == v then
+                return v, "attr"
+            elseif (kl == "type" or kl == "piecetype") and v >= 1 and v <= 6 and math.floor(v) == v then
+                attrType = v
+            elseif (kl == "color" or kl == "side" or kl == "team") and (v == 1 or v == -1) then
+                attrColor = v
             end
         end
     end
-    -- 2. Attributes (Piece + Color/Side...)
-    local attrs = safeGetAttributes(inst)
-    if attrs then
-        local attrType, attrColor = nil, nil
-        for k, v in pairs(attrs) do
-            local kl = tostring(k):lower()
-            if type(v) == "string" then
-                if kl == "piece" or kl == "piececode" or kl == "fenchar" then
-                    local p = parsePieceString(v, true)
-                    if p then return p end
-                    attrType = PIECE_WORD_TO_TYPE[v:lower()] or attrType
-                elseif kl == "type" or kl == "kind" or kl == "role" or kl == "piecetype" then
-                    attrType = PIECE_WORD_TO_TYPE[v:lower()] or attrType
-                elseif kl == "color" or kl == "side" or kl == "team" or kl == "piececolor" then
-                    attrColor = parsePieceColorString(v) or attrColor
+    if attrType and attrColor then return attrColor * attrType, "attr" end
+    return nil, nil
+end
+
+local function detectPieceFromChildValues(inst)
+    local okC, children = pcall(function() return inst:GetChildren() end)
+    if not okC or type(children) ~= "table" then return nil, nil end
+    local vType, vColor = nil, nil
+    for i = 1, #children do
+        local ch = children[i]
+        local nl = ch.Name:lower()
+        if ch:IsA("StringValue") then
+            local okV, val = pcall(function() return ch.Value end)
+            if okV and type(val) == "string" and val ~= "" then
+                if nl == "piece" or nl == "piececode" or nl == "fenchar" or nl == "symbol" then
+                    local p = parsePieceString(val, true, true)
+                    if p then return p, "value" end
+                    vType = PIECE_WORD_EXACT[val:lower()] or vType
+                elseif nl == "type" or nl == "piecetype" or nl == "kind" or nl == "role" then
+                    local vl = val:lower()
+                    vType = PIECE_WORD_EXACT[vl] or SHORT_PIECE_MAP[vl] or vType
+                elseif nl == "color" or nl == "side" or nl == "team" or nl == "piececolor" then
+                    vColor = parsePieceColorString(val) or vColor
+                end
+            end
+        elseif ch:IsA("IntValue") or ch:IsA("NumberValue") then
+            local okV, val = pcall(function() return ch.Value end)
+            if okV and type(val) == "number" and math.floor(val) == val then
+                if (nl == "piece" or nl == "piececode") and val >= -6 and val <= 6 and val ~= 0 then
+                    return val, "value"
+                elseif (nl == "type" or nl == "piecetype") and val >= 1 and val <= 6 then
+                    vType = val
+                elseif (nl == "color" or nl == "side" or nl == "team") and (val == 1 or val == -1) then
+                    vColor = val
                 end
             end
         end
-        if attrType and attrColor then return attrColor * attrType end
     end
-    -- 3. Tên instance
-    local pName = parsePieceString(inst.Name, false)
-    if pName then return pName end
-    -- 4. Image URL/path (nếu có tên quân dễ đọc)
-    if inst:IsA("ImageLabel") or inst:IsA("ImageButton") then
-        local ok, img = pcall(function() return inst.Image end)
-        if ok and type(img) == "string" and img ~= "" and not img:match("^rbxassetid://%d+$") then
-            local pImg = parsePieceString(img, false)
-            if pImg then return pImg end
+    if vType and vColor then return vColor * vType, "value" end
+    return nil, nil
+end
+
+-- opts = { inSquare=bool, allowSingleChar=bool }
+-- Trả về: (pieceValue, sourceKind)
+local function detectPieceOnInstance(inst, opts)
+    if not inst or isOwnGui(inst) then return nil, nil end
+    if inst:IsA("GuiObject") and not inst.Visible then return nil, nil end
+    if isIgnoredUiName(inst.Name) then return nil, nil end
+    opts = opts or {}
+    local allowSingle = opts.allowSingleChar == true
+    local allowCompact = opts.inSquare == true or allowSingle
+
+    -- 1. Attributes rõ ràng trên instance
+    local pa, ka = detectPieceFromAttributes(inst)
+    if pa then return pa, ka end
+
+    -- 2. StringValue / IntValue con trực tiếp (chỉ kiểm tra trên instance đang xét)
+    local pv, kv = detectPieceFromChildValues(inst)
+    if pv then return pv, kv end
+
+    -- 3. TextLabel / TextButton (unicode luôn nhận; ký tự đơn chỉ nhận khi allowSingle)
+    if (inst:IsA("TextLabel") or inst:IsA("TextButton")) and isTextVisiblyRendered(inst) then
+        local ok, txt = pcall(function() return inst.Text end)
+        if ok and type(txt) == "string" and txt ~= "" then
+            local trimmed = txt:match("^%s*(.-)%s*$")
+            -- Bỏ qua nhãn tọa độ 1..8 hoặc a..h ở góc ô
+            local isCoordText = (#trimmed == 1) and (trimmed:match("^[1-8a-h]$") ~= nil)
+            local canSingle = allowSingle and (not isCoordText or inst.Name:lower():find("piece"))
+            if trimmed ~= "b" or inst.Name:lower():find("piece") or inst.Name:lower():find("bishop") then
+                local p, k = parsePieceString(trimmed, canSingle, allowCompact)
+                if p then return p, k end
+            end
         end
     end
-    return nil
+
+    -- 4. Tên instance (token-based)
+    local pName, kName = parsePieceString(inst.Name, false, allowCompact)
+    if pName then return pName, kName end
+
+    -- 5. Image URL/path (nếu không phải asset ID số thuần)
+    if (inst:IsA("ImageLabel") or inst:IsA("ImageButton")) and isImageVisiblyRendered(inst) then
+        local ok, img = pcall(function() return inst.Image end)
+        if ok and type(img) == "string" and img ~= "" and not img:match("^rbxassetid://%d+$") and not img:match("^http[s]?://www%.roblox%.com/asset/%?id=%d+$") then
+            local pImg = parsePieceString(img, false, false)
+            if pImg then return pImg, "image" end
+        end
+    end
+    return nil, nil
 end
 
 local function parseSquareCoord(name)
@@ -1369,163 +1635,595 @@ local function parseSquareCoord(name)
     if not fCh then fCh, rCh = l:match("square[_%-]?([a-h])([1-8])$") end
     if not fCh then fCh, rCh = l:match("tile[_%-]?([a-h])([1-8])$") end
     if not fCh then fCh, rCh = l:match("cell[_%-]?([a-h])([1-8])$") end
+    if not fCh then fCh, rCh = l:match("^sq[_%-]?([a-h])([1-8])$") end
     if fCh and rCh then
         return string.byte(fCh) - string.byte("a") + 1, tonumber(rCh)
     end
     return nil, nil
 end
 
+-- Trả về: (turn, myColor) — turn = 1 (Trắng) / -1 (Đen) / nil
 local function detectGuiTurn()
     local pgui = localPlayer and localPlayer:FindFirstChild("PlayerGui")
-    if not pgui then return nil end
+    if not pgui then return nil, nil end
     local myColor = nil
     local turnHint = nil
+    local explicitTurn = nil
+    local myNameLower = (localPlayer and localPlayer.Name) and localPlayer.Name:lower() or nil
     local okDesc, descs = pcall(function() return pgui:GetDescendants() end)
-    if not okDesc or type(descs) ~= "table" then return nil end
+    if not okDesc or type(descs) ~= "table" then return nil, nil end
     for _, d in ipairs(descs) do
         if not isOwnGui(d) and (d:IsA("TextLabel") or d:IsA("TextButton")) and isInstanceVisible(d) then
             local okT, txt = pcall(function() return d.Text end)
-            if okT and type(txt) == "string" and #txt > 0 and #txt <= 80 then
+            if okT and type(txt) == "string" and #txt > 0 and #txt <= 56 then
                 local l = txt:lower()
                 if not myColor then
-                    if l:find("trắng") and (l:find("·") or l:find("bạn") or (localPlayer and localPlayer.Name and l:find(localPlayer.Name:lower(), 1, true))) then
+                    local hasWhite = l:find("trắng", 1, true) or l:find("white", 1, true)
+                    local hasBlack = l:find("đen", 1, true) or l:find("black", 1, true)
+                    local isMeTag = l:find("·", 1, true) or l:find("•", 1, true) or l:find("bạn", 1, true) or l:find("you", 1, true) or (myNameLower and l:find(myNameLower, 1, true))
+                    if isMeTag and hasWhite and not hasBlack then
                         myColor = 1
-                    elseif l:find("đen") and (l:find("·") or l:find("bạn") or (localPlayer and localPlayer.Name and l:find(localPlayer.Name:lower(), 1, true))) then
+                    elseif isMeTag and hasBlack and not hasWhite then
                         myColor = -1
                     end
                 end
-                if l:find("lượt đi của bạn") or l:find("your turn") then
+                if l:find("lượt đi của bạn", 1, true) or l:find("your turn", 1, true) or l:find("lượt của bạn", 1, true) then
                     turnHint = "me"
-                elseif l:find("lượt đối thủ") or l:find("opponent's turn") or l:find("opponent turn") then
+                elseif l:find("lượt đối thủ", 1, true) or l:find("opponent's turn", 1, true) or l:find("opponent turn", 1, true) then
                     turnHint = "opp"
-                elseif l:find("lượt trắng") or l:find("white's turn") or l:find("white to move") then
-                    return 1
-                elseif l:find("lượt đen") or l:find("black's turn") or l:find("black to move") then
-                    return -1
+                elseif l:find("lượt trắng", 1, true) or l:find("lượt: trắng", 1, true) or l:find("white's turn", 1, true) or l:find("white to move", 1, true) then
+                    explicitTurn = 1
+                elseif l:find("lượt đen", 1, true) or l:find("lượt: đen", 1, true) or l:find("black's turn", 1, true) or l:find("black to move", 1, true) then
+                    explicitTurn = -1
                 end
             end
         end
     end
-    if turnHint == "me" then return myColor or 1 end
-    if turnHint == "opp" then return -(myColor or 1) end
-    return myColor
+    if explicitTurn then return explicitTurn, myColor end
+    if turnHint == "me" then return (myColor or 1), myColor end
+    if turnHint == "opp" then return -(myColor or 1), myColor end
+    return myColor, myColor
 end
 
 local GuiBoard = {
-    cachedBoard = nil,
+    cachedInfo = nil,
     lastFullScan = 0,
+    lastReadSummary = nil,
+    lastError = nil,
 }
+
+local function computeTilesBoundingRect(tiles)
+    local minX, minY, maxX, maxY = math.huge, math.huge, -math.huge, -math.huge
+    for i = 1, #tiles do
+        local t = tiles[i]
+        local p = toScreenPos(t)
+        local sz = t.AbsoluteSize
+        if p.X < minX then minX = p.X end
+        if p.Y < minY then minY = p.Y end
+        if p.X + sz.X > maxX then maxX = p.X + sz.X end
+        if p.Y + sz.Y > maxY then maxY = p.Y + sz.Y end
+    end
+    if minX == math.huge then return nil end
+    local w, h = maxX - minX, maxY - minY
+    if w < 80 or h < 80 then return nil end
+    return { x = minX, y = minY, w = w, h = h }
+end
+
+local function colorDist(c1, c2)
+    return math.abs(c1.R - c2.R) + math.abs(c1.G - c2.G) + math.abs(c1.B - c2.B)
+end
+
+-- Tính điểm bàn cờ caro (0..1) từ lưới 8x8 ô
+local function computeCheckerScore(gridRows)
+    local cEven, cOdd = nil, nil
+    local okCount, total = 0, 0
+    for r = 1, 8 do
+        for c = 1, 8 do
+            local tile = gridRows[r] and gridRows[r][c]
+            if tile then
+                local okBg, bg = pcall(function() return tile.BackgroundColor3 end)
+                local okTr, tr = pcall(function() return tile.BackgroundTransparency end)
+                if okBg and typeof(bg) == "Color3" and ((not okTr) or tr < 0.9) then
+                    total = total + 1
+                    if ((r + c) % 2) == 0 then
+                        if not cEven then cEven = bg end
+                        if colorDist(bg, cEven) < 0.16 then okCount = okCount + 1 end
+                    else
+                        if not cOdd then cOdd = bg end
+                        if colorDist(bg, cOdd) < 0.16 then okCount = okCount + 1 end
+                    end
+                end
+            end
+        end
+    end
+    if total < 32 or (not cEven) or (not cOdd) then return 0 end
+    if colorDist(cEven, cOdd) < 0.12 then return 0.1 end
+    return okCount / total
+end
+
+-- Sắp xếp 64 ô thành lưới 8x8 (row 1 = trên cùng, col 1 = trái cùng)
+local function sortTilesToGrid(tiles)
+    if #tiles ~= 64 then return nil, nil end
+    local sorted = {}
+    for i = 1, 64 do sorted[i] = tiles[i] end
+    local avgH = 0
+    for i = 1, 64 do avgH = avgH + sorted[i].AbsoluteSize.Y end
+    avgH = avgH / 64
+
+    table.sort(sorted, function(a, b)
+        local pa, pb = toScreenPos(a), toScreenPos(b)
+        if math.abs(pa.Y - pb.Y) > avgH * 0.35 then
+            return pa.Y < pb.Y
+        end
+        return pa.X < pb.X
+    end)
+
+    local rows = {}
+    for r = 1, 8 do
+        rows[r] = {}
+        local baseY = toScreenPos(sorted[(r-1)*8 + 1]).Y
+        for c = 1, 8 do
+            local t = sorted[(r-1)*8 + c]
+            local pt = toScreenPos(t)
+            if math.abs(pt.Y - baseY) > avgH * 0.45 then
+                return nil, nil
+            end
+            rows[r][c] = t
+        end
+        table.sort(rows[r], function(a, b)
+            return toScreenPos(a).X < toScreenPos(b).X
+        end)
+    end
+
+    local rect = computeTilesBoundingRect(sorted)
+    if not rect then return nil, nil end
+    local aspect = rect.w / math.max(1, rect.h)
+    if aspect < 0.72 or aspect > 1.38 then return nil, nil end
+
+    -- Đảm bảo các hàng/cột không bị chồng lấn
+    local cellW, cellH = rect.w / 8, rect.h / 8
+    for r = 1, 8 do
+        for c = 1, 7 do
+            local x1 = toScreenPos(rows[r][c]).X
+            local x2 = toScreenPos(rows[r][c+1]).X
+            if (x2 - x1) < cellW * 0.45 then return nil, nil end
+        end
+    end
+    for c = 1, 8 do
+        for r = 1, 7 do
+            local y1 = toScreenPos(rows[r][c]).Y
+            local y2 = toScreenPos(rows[r+1][c]).Y
+            if (y2 - y1) < cellH * 0.45 then return nil, nil end
+        end
+    end
+
+    return rows, rect
+end
+
+local function isSquareishGui(ch, minSize)
+    if not ch:IsA("GuiObject") or not ch.Visible then return false end
+    local sz = ch.AbsoluteSize
+    if sz.X < (minSize or 14) or sz.Y < (minSize or 14) then return false end
+    return math.abs(sz.X - sz.Y) <= math.max(sz.X, sz.Y) * 0.35
+end
+
+-- Lấy cụm đúng 64 ô hình vuông cùng kích thước (bỏ qua label/highlight/overlay trộn lẫn)
+local function pickExact64Cluster(guiList)
+    if #guiList == 64 then return guiList end
+    if #guiList < 64 then return nil end
+    local clusters = {}
+    for i = 1, #guiList do
+        local ch = guiList[i]
+        local sz = ch.AbsoluteSize
+        local placed = false
+        for j = 1, #clusters do
+            local cl = clusters[j]
+            local tol = math.max(6, math.max(cl.w, cl.h) * 0.16)
+            if math.abs(sz.X - cl.w) <= tol and math.abs(sz.Y - cl.h) <= tol then
+                cl.items[#cl.items+1] = ch
+                placed = true
+                break
+            end
+        end
+        if not placed then
+            clusters[#clusters+1] = { w = sz.X, h = sz.Y, items = { ch } }
+        end
+    end
+    local best = nil
+    for i = 1, #clusters do
+        local cl = clusters[i]
+        if #cl.items == 64 then
+            if (not best) or (cl.w * cl.h > best.w * best.h) then
+                best = cl
+            end
+        end
+    end
+    return best and best.items or nil
+end
 
 local function collectGridSquares(container)
     local okC, children = pcall(function() return container:GetChildren() end)
     if not okC or type(children) ~= "table" then return nil end
+
+    -- Cách 1: 8 row container, mỗi row có 8 ô hình vuông
+    local rowFrames = {}
+    for i = 1, #children do
+        local ch = children[i]
+        if ch:IsA("GuiObject") and ch.Visible then
+            local okRC, rKids = pcall(function() return ch:GetChildren() end)
+            if okRC and type(rKids) == "table" then
+                local rSq = {}
+                for j = 1, #rKids do
+                    if isSquareishGui(rKids[j], 14) then
+                        rSq[#rSq+1] = rKids[j]
+                    end
+                end
+                if #rSq == 8 then
+                    rowFrames[#rowFrames+1] = { frame = ch, tiles = rSq }
+                end
+            end
+        end
+    end
+    if #rowFrames == 8 then
+        local allTiles = {}
+        local namedMap, namedCount = {}, 0
+        for r = 1, 8 do
+            for c = 1, 8 do
+                local t = rowFrames[r].tiles[c]
+                allTiles[#allTiles+1] = t
+                local f, rk = parseSquareCoord(t.Name)
+                if f and rk and not namedMap[(rk-1)*8+f] then
+                    namedMap[(rk-1)*8+f] = t
+                    namedCount = namedCount + 1
+                end
+            end
+        end
+        local gridRows, rect = sortTilesToGrid(allTiles)
+        if gridRows and rect then
+            local isVisualFlipped = false
+            if namedCount == 64 then
+                local a1, h8 = namedMap[1], namedMap[64]
+                if toScreenPos(a1).Y < toScreenPos(h8).Y then isVisualFlipped = true end
+            end
+            return {
+                container = container,
+                tiles = allTiles,
+                gridRows = gridRows,
+                namedMap = (namedCount == 64) and namedMap or nil,
+                named = (namedCount == 64),
+                rect = rect,
+                cellW = rect.w / 8,
+                cellH = rect.h / 8,
+                checkerScore = computeCheckerScore(gridRows),
+                isVisualFlipped = isVisualFlipped,
+                layoutKind = "8x8-rows",
+            }
+        end
+    end
+
+    -- Cách 2: các ô hình vuông trực tiếp trong container
     local guiChildren = {}
     for _, ch in ipairs(children) do
-        if ch:IsA("GuiObject") and ch.Visible then
-            local sz = ch.AbsoluteSize
-            if sz.X >= 14 and sz.Y >= 14 and math.abs(sz.X - sz.Y) <= math.max(sz.X, sz.Y) * 0.35 then
-                guiChildren[#guiChildren+1] = ch
-            end
+        if isSquareishGui(ch, 14) then
+            guiChildren[#guiChildren+1] = ch
         end
     end
     if #guiChildren < 64 then return nil end
 
-    -- Ưu tiên 1: tên ô dạng a1..h8
-    local namedMap = {}
-    local namedCount = 0
+    -- Ưu tiên tên ô a1..h8 (kể cả khi container có thêm label/highlight phụ)
+    local namedMap, namedTiles, namedCount = {}, {}, 0
     for _, ch in ipairs(guiChildren) do
         local f, r = parseSquareCoord(ch.Name)
         if f and r and not namedMap[(r-1)*8+f] then
             namedMap[(r-1)*8+f] = ch
+            namedTiles[#namedTiles+1] = ch
             namedCount = namedCount + 1
         end
     end
     if namedCount == 64 then
-        return namedMap
+        local gridRows, rect = sortTilesToGrid(namedTiles)
+        if gridRows and rect then
+            local a1, h8 = namedMap[1], namedMap[64]
+            local isVisualFlipped = (toScreenPos(a1).Y < toScreenPos(h8).Y)
+            return {
+                container = container,
+                tiles = namedTiles,
+                gridRows = gridRows,
+                namedMap = namedMap,
+                named = true,
+                rect = rect,
+                cellW = rect.w / 8,
+                cellH = rect.h / 8,
+                checkerScore = computeCheckerScore(gridRows),
+                isVisualFlipped = isVisualFlipped,
+                layoutKind = "named-64",
+            }
+        end
     end
 
-    -- Ưu tiên 2: đúng 64 ô hình vuông xếp theo lưới 8x8 bằng AbsolutePosition
-    if #guiChildren == 64 then
-        local sorted = {}
-        for i = 1, 64 do sorted[i] = guiChildren[i] end
-        table.sort(sorted, function(a, b)
-            local pa, pb = a.AbsolutePosition, b.AbsolutePosition
-            if math.abs(pa.Y - pb.Y) > a.AbsoluteSize.Y * 0.35 then
-                return pa.Y < pb.Y
-            end
-            return pa.X < pb.X
-        end)
-        local gridMap = {}
-        for row = 1, 8 do
-            local rank = 9 - row -- mặc định hàng trên = 8 (đen), hàng dưới = 1 (trắng)
-            for col = 1, 8 do
-                local inst = sorted[(row - 1) * 8 + col]
-                gridMap[(rank - 1) * 8 + col] = inst
-            end
+    -- Cách 3: cụm đúng 64 ô cùng kích thước
+    local cluster = pickExact64Cluster(guiChildren)
+    if cluster then
+        local gridRows, rect = sortTilesToGrid(cluster)
+        if gridRows and rect then
+            return {
+                container = container,
+                tiles = cluster,
+                gridRows = gridRows,
+                namedMap = nil,
+                named = false,
+                rect = rect,
+                cellW = rect.w / 8,
+                cellH = rect.h / 8,
+                checkerScore = computeCheckerScore(gridRows),
+                isVisualFlipped = false,
+                layoutKind = "grid-64",
+            }
         end
-        return gridMap
     end
 
     return nil
 end
 
-local function findPieceInSquare(sqInst)
-    local p = detectPieceOnInstance(sqInst)
-    if p then return p end
-    local okD, descs = pcall(function() return sqInst:GetDescendants() end)
-    if okD and type(descs) == "table" then
-        for _, d in ipairs(descs) do
-            if not (d:IsA("GuiObject") and not d.Visible) then
-                local dp = detectPieceOnInstance(d)
-                if dp then return dp end
+local function scoreBoardContainer(sqInfo)
+    local score = 0
+    if sqInfo.named then score = score + 60 end
+    score = score + (sqInfo.checkerScore or 0) * 45
+    local rect = sqInfo.rect
+    local minDim = math.min(rect.w, rect.h)
+    if minDim >= 220 then score = score + 18
+    elseif minDim >= 150 then score = score + 10 end
+    local aspect = rect.w / math.max(1, rect.h)
+    if aspect >= 0.92 and aspect <= 1.08 then score = score + 20 end
+
+    local cur = sqInfo.container
+    for depth = 1, 3 do
+        if not cur then break end
+        local nl = cur.Name:lower()
+        if nl:find("chess") or nl:find("board") or nl:find("banco") then
+            score = score + 25
+            break
+        end
+        if nl:find("preview") or nl:find("shop") or nl:find("skin") or nl:find("thumb") then
+            score = score - 25
+        end
+        cur = cur.Parent
+    end
+
+    -- Tránh chọn khung cuộn hoặc mini-grid
+    cur = sqInfo.container.Parent
+    while cur do
+        if cur:IsA("ScrollingFrame") then score = score - 20 break end
+        cur = cur.Parent
+    end
+    return score
+end
+
+-- Tự động quét & khoanh vùng bàn cờ 2D GUI trong PlayerGui
+local function autoDetectGuiBoard(forceScan)
+    local pgui = localPlayer and localPlayer:FindFirstChild("PlayerGui")
+    if not pgui then return nil end
+
+    local now = os.clock()
+    if (not forceScan) and GuiBoard.cachedInfo then
+        local c = GuiBoard.cachedInfo.container
+        local okP, parent = pcall(function() return c and c.Parent end)
+        if okP and parent and (not isOwnGui(c)) and isInstanceVisible(c) then
+            local refreshed = collectGridSquares(c)
+            if refreshed then
+                GuiBoard.cachedInfo = refreshed
+                return refreshed
+            end
+        end
+        GuiBoard.cachedInfo = nil
+    end
+
+    if (not forceScan) and (now - GuiBoard.lastFullScan) < 2.0 then
+        return nil
+    end
+    GuiBoard.lastFullScan = now
+
+    local okD, descs = pcall(function() return pgui:GetDescendants() end)
+    if not okD or type(descs) ~= "table" then return nil end
+
+    local bestInfo, bestScore = nil, -math.huge
+    for _, d in ipairs(descs) do
+        if not isOwnGui(d) and d:IsA("GuiObject") and isInstanceVisible(d) then
+            local sz = d.AbsoluteSize
+            if sz.X >= 120 and sz.Y >= 120 then
+                local sqInfo = collectGridSquares(d)
+                if sqInfo then
+                    local sc = scoreBoardContainer(sqInfo)
+                    if sc > bestScore then
+                        bestScore = sc
+                        bestInfo = sqInfo
+                    end
+                end
             end
         end
     end
-    return 0
+
+    if bestInfo then
+        GuiBoard.cachedInfo = bestInfo
+    end
+    return bestInfo
 end
 
-local function extractBoardFromContainer(container)
-    local sqMap = collectGridSquares(container)
-    if not sqMap then return nil, "Không đủ 64 ô GUI" end
-
-    local board = {}
-    local totalPieces = 0
-    for sq = 1, 64 do
-        local p = findPieceInSquare(sqMap[sq])
-        board[sq] = p
-        if p ~= 0 then totalPieces = totalPieces + 1 end
+-- Phát hiện bàn cờ có đang bị lật (góc nhìn Đen) dựa trên nhãn 1..8 / a..h, phân bố quân và màu người chơi
+local function detectBoardFlip(rect, rawGrid, myColor)
+    local pgui = localPlayer and localPlayer:FindFirstChild("PlayerGui")
+    if pgui and rect then
+        local okD, descs = pcall(function() return pgui:GetDescendants() end)
+        if okD and type(descs) == "table" then
+            local padX = rect.w * 0.14
+            local padY = rect.h * 0.14
+            local yRank1, yRank8 = nil, nil
+            local xFileA, xFileH = nil, nil
+            for _, d in ipairs(descs) do
+                if not isOwnGui(d) and d:IsA("TextLabel") and isInstanceVisible(d) and isTextVisiblyRendered(d) then
+                    local okT, txt = pcall(function() return d.Text end)
+                    if okT and type(txt) == "string" then
+                        local t = txt:match("^%s*(.-)%s*$"):lower()
+                        if #t == 1 and (t == "1" or t == "8" or t == "a" or t == "h") then
+                            local pos = toScreenPos(d)
+                            local sz = d.AbsoluteSize
+                            local cx, cy = pos.X + sz.X * 0.5, pos.Y + sz.Y * 0.5
+                            if sz.X <= rect.w * 0.12 and sz.Y <= rect.h * 0.12
+                                and cx >= rect.x - padX and cx <= rect.x + rect.w + padX
+                                and cy >= rect.y - padY and cy <= rect.y + rect.h + padY then
+                                if t == "1" and cx < rect.x + rect.w * 0.35 then yRank1 = cy
+                                elseif t == "8" and cx < rect.x + rect.w * 0.35 then yRank8 = cy
+                                elseif t == "a" and cy > rect.y + rect.h * 0.65 then xFileA = cx
+                                elseif t == "h" and cy > rect.y + rect.h * 0.65 then xFileH = cx end
+                            end
+                        end
+                    end
+                end
+            end
+            if yRank1 and yRank8 and math.abs(yRank1 - yRank8) > rect.h * 0.4 then
+                return yRank1 < yRank8
+            end
+            if xFileA and xFileH and math.abs(xFileA - xFileH) > rect.w * 0.4 then
+                return xFileH < xFileA
+            end
+        end
     end
 
-    -- Nếu các quân nằm trong 1 frame overlay riêng (cùng Parent với container)
-    if totalPieces == 0 and container.Parent then
-        local okS, siblings = pcall(function() return container.Parent:GetChildren() end)
-        if okS and type(siblings) == "table" then
-            for _, sib in ipairs(siblings) do
-                if sib ~= container and sib:IsA("GuiObject") and sib.Visible then
-                    local okP, pcs = pcall(function() return sib:GetChildren() end)
-                    if okP and type(pcs) == "table" and #pcs >= 2 and #pcs <= 40 then
-                        local mapped = 0
-                        for _, pc in ipairs(pcs) do
-                            if pc:IsA("GuiObject") and pc.Visible then
-                                local p = detectPieceOnInstance(pc)
-                                if p then
-                                    local center = pc.AbsolutePosition + pc.AbsoluteSize * 0.5
-                                    local bestSq, bestDist = nil, math.huge
-                                    for sq = 1, 64 do
-                                        local sqInst = sqMap[sq]
-                                        local sc = sqInst.AbsolutePosition + sqInst.AbsoluteSize * 0.5
-                                        local dx, dy = center.X - sc.X, center.Y - sc.Y
-                                        local d2 = dx*dx + dy*dy
-                                        if d2 < bestDist then bestDist = d2; bestSq = sq end
-                                    end
-                                    if bestSq and board[bestSq] == 0 then
-                                        board[bestSq] = p
+    -- Kiểm tra phân bố màu quân giữa 2 hàng trên và 2 hàng dưới
+    if rawGrid then
+        local topW, topB, botW, botB = 0, 0, 0, 0
+        for r = 1, 2 do
+            for c = 1, 8 do
+                local p = rawGrid[r][c]
+                if p and p > 0 then topW = topW + 1 elseif p and p < 0 then topB = topB + 1 end
+            end
+        end
+        for r = 7, 8 do
+            for c = 1, 8 do
+                local p = rawGrid[r][c]
+                if p and p > 0 then botW = botW + 1 elseif p and p < 0 then botB = botB + 1 end
+            end
+        end
+        local normalScore = (topB + botW) - (topW + botB)
+        if normalScore >= 3 then return false end
+        if normalScore <= -3 then return true end
+    end
+
+    if myColor == -1 then return true end
+    return false
+end
+
+local function findPieceInSquare(sqInst, allowSingleChar)
+    local p, k = detectPieceOnInstance(sqInst, { inSquare = true, allowSingleChar = allowSingleChar })
+    if p then return p, k, false end
+    local hasOpaqueAssetImg = false
+    local okD, descs = pcall(function() return sqInst:GetDescendants() end)
+    if okD and type(descs) == "table" then
+        for _, d in ipairs(descs) do
+            if not isOwnGui(d) and (not (d:IsA("GuiObject") and not d.Visible)) then
+                if (d:IsA("ImageLabel") or d:IsA("ImageButton")) and isImageVisiblyRendered(d) then
+                    local okI, img = pcall(function() return d.Image end)
+                    if okI and type(img) == "string" and img:match("^rbxassetid://%d+$") then
+                        hasOpaqueAssetImg = true
+                    end
+                end
+                local dp, dk = detectPieceOnInstance(d, { inSquare = true, allowSingleChar = allowSingleChar })
+                if dp then return dp, dk, hasOpaqueAssetImg end
+            end
+        end
+    end
+    return 0, nil, hasOpaqueAssetImg
+end
+
+local function extractBoardFromInfo(sqInfo)
+    if not sqInfo or not sqInfo.gridRows then return nil, "Thông tin bàn cờ trống", nil end
+
+    local rawGrid = {}
+    local board = {}
+    for i = 1, 64 do board[i] = 0 end
+    local sourceKinds = {}
+    local totalPieces = 0
+    local opaqueImgCount = 0
+
+    if sqInfo.named and sqInfo.namedMap then
+        for sq = 1, 64 do
+            local p, k, opaque = findPieceInSquare(sqInfo.namedMap[sq], true)
+            if opaque then opaqueImgCount = opaqueImgCount + 1 end
+            board[sq] = p
+            if p ~= 0 then
+                totalPieces = totalPieces + 1
+                if k then sourceKinds[k] = (sourceKinds[k] or 0) + 1 end
+            end
+        end
+    else
+        for r = 1, 8 do
+            rawGrid[r] = {}
+            for c = 1, 8 do
+                local p, k, opaque = findPieceInSquare(sqInfo.gridRows[r][c], true)
+                if opaque then opaqueImgCount = opaqueImgCount + 1 end
+                rawGrid[r][c] = p
+                if p ~= 0 then
+                    totalPieces = totalPieces + 1
+                    if k then sourceKinds[k] = (sourceKinds[k] or 0) + 1 end
+                end
+            end
+        end
+    end
+
+    -- Nếu các quân nằm trong 1 frame overlay riêng (con trực tiếp của container hoặc anh em cùng Parent)
+    if totalPieces == 0 then
+        local rect = sqInfo.rect
+        local candidates = {}
+        local okSelf, selfKids = pcall(function() return sqInfo.container:GetChildren() end)
+        if okSelf and type(selfKids) == "table" then
+            for _, ch in ipairs(selfKids) do candidates[#candidates+1] = ch end
+        end
+        if sqInfo.container.Parent then
+            local okS, siblings = pcall(function() return sqInfo.container.Parent:GetChildren() end)
+            if okS and type(siblings) == "table" then
+                for _, sib in ipairs(siblings) do
+                    if sib ~= sqInfo.container then candidates[#candidates+1] = sib end
+                end
+            end
+        end
+        for _, cand in ipairs(candidates) do
+            if not isOwnGui(cand) and cand:IsA("GuiObject") and cand.Visible and not isIgnoredUiName(cand.Name) then
+                local okP, pcs = pcall(function() return cand:GetChildren() end)
+                if okP and type(pcs) == "table" and #pcs >= 2 and #pcs <= 40 then
+                    local mapped = 0
+                    local tmpGrid = {}
+                    for r = 1, 8 do tmpGrid[r] = {0,0,0,0,0,0,0,0} end
+                    for _, pc in ipairs(pcs) do
+                        if pc:IsA("GuiObject") and pc.Visible and not isIgnoredUiName(pc.Name) then
+                            if (pc:IsA("ImageLabel") or pc:IsA("ImageButton")) and isImageVisiblyRendered(pc) then
+                                local okI, img = pcall(function() return pc.Image end)
+                                if okI and type(img) == "string" and img:match("^rbxassetid://%d+$") then
+                                    opaqueImgCount = opaqueImgCount + 1
+                                end
+                            end
+                            local p, k = detectPieceOnInstance(pc, { inSquare = true, allowSingleChar = false })
+                            if p then
+                                local center = toScreenPos(pc) + pc.AbsoluteSize * 0.5
+                                if center.X >= rect.x - rect.w * 0.05 and center.X <= rect.x + rect.w * 1.05
+                                    and center.Y >= rect.y - rect.h * 0.05 and center.Y <= rect.y + rect.h * 1.05 then
+                                    local col = math.max(1, math.min(8, math.floor(((center.X - rect.x) / rect.w) * 8) + 1))
+                                    local row = math.max(1, math.min(8, math.floor(((center.Y - rect.y) / rect.h) * 8) + 1))
+                                    if tmpGrid[row][col] == 0 then
+                                        tmpGrid[row][col] = p
                                         mapped = mapped + 1
+                                        if k then sourceKinds[k] = (sourceKinds[k] or 0) + 1 end
                                     end
                                 end
                             end
                         end
-                        if mapped >= 2 then totalPieces = mapped break end
+                    end
+                    if mapped >= 2 then
+                        rawGrid = tmpGrid
+                        totalPieces = mapped
+                        if sqInfo.named then
+                            sqInfo.named = false
+                        end
+                        break
                     end
                 end
             end
@@ -1533,117 +2231,129 @@ local function extractBoardFromContainer(container)
     end
 
     if totalPieces == 0 then
-        return nil, "Tìm thấy bàn 64 ô nhưng chưa nhận diện được quân cờ"
+        if opaqueImgCount >= 2 then
+            return nil, string.format("Đã khoanh bàn 64 ô nhưng thấy %d ảnh rbxassetid ẩn (chưa đọc được loại quân)", opaqueImgCount), nil
+        end
+        return nil, "Đã khoanh bàn 64 ô nhưng chưa nhận diện được quân cờ", nil
     end
 
-    local turn = detectGuiTurn() or 1
-    local fen = ChessHintEngine.boardToFEN(board, turn, 0, 0)
-    local st, err = ChessHintEngine.parseFEN(fen, true)
-    if not st then
-        return nil, "Bàn GUI chưa hợp lệ: " .. tostring(err)
+    -- Chặn trường hợp nhiễu: toàn bộ kết quả chỉ là 1–5 ký tự chữ đơn rời rạc
+    local charCount = sourceKinds["char"] or 0
+    local strongCount = totalPieces - charCount
+    if strongCount == 0 and totalPieces < 6 then
+        return nil, string.format("Bỏ qua kết quả nhiễu (%d ký tự đơn rời rạc) để tránh gợi ý sai", totalPieces), nil
     end
-    return fen, nil
-end
 
-local function findGuiBoardContainer()
-    local pgui = localPlayer and localPlayer:FindFirstChild("PlayerGui")
-    if not pgui then return nil end
-    local okD, descs = pcall(function() return pgui:GetDescendants() end)
-    if not okD or type(descs) ~= "table" then return nil end
-    for _, d in ipairs(descs) do
-        if not isOwnGui(d) and d:IsA("GuiObject") and isInstanceVisible(d) then
-            local sz = d.AbsoluteSize
-            if sz.X >= 120 and sz.Y >= 120 then
-                local sqMap = collectGridSquares(d)
-                if sqMap then return d end
+    local turn, myColor = detectGuiTurn()
+    turn = turn or 1
+
+    local isFlipped = sqInfo.isVisualFlipped or false
+    if not sqInfo.named then
+        isFlipped = detectBoardFlip(sqInfo.rect, rawGrid, myColor)
+        sqInfo.isVisualFlipped = isFlipped
+        for r = 1, 8 do
+            for c = 1, 8 do
+                local rank = isFlipped and r or (9 - r)
+                local file = isFlipped and (9 - c) or c
+                board[(rank - 1) * 8 + file] = rawGrid[r][c] or 0
             end
         end
     end
-    return nil
+
+    local fen = ChessHintEngine.boardToFEN(board, turn, 0, 0)
+    local st, err = ChessHintEngine.parseFEN(fen, true)
+    if not st then
+        return nil, "Bàn GUI chưa hợp lệ: " .. tostring(err), nil
+    end
+
+    local summary = {
+        fen = fen,
+        pieceCount = st.pieceCount,
+        whiteCount = st.whiteCount,
+        blackCount = st.blackCount,
+        turn = turn,
+        isFlipped = isFlipped,
+        rect = sqInfo.rect,
+        named = sqInfo.named,
+        layoutKind = sqInfo.layoutKind,
+        sourceKinds = sourceKinds,
+        opaqueImgCount = opaqueImgCount,
+    }
+    GuiBoard.lastReadSummary = summary
+    return fen, nil, summary
 end
 
 local function readBoardFromGui(forceScan)
-    if GuiBoard.cachedBoard then
-        local okP, parent = pcall(function() return GuiBoard.cachedBoard.Parent end)
-        if not okP or not parent or isOwnGui(GuiBoard.cachedBoard) then
-            GuiBoard.cachedBoard = nil
-        else
-            local fen, err = extractBoardFromContainer(GuiBoard.cachedBoard)
-            if fen then return fen, nil end
-        end
+    local info = autoDetectGuiBoard(forceScan)
+    if not info then
+        GuiBoard.lastError = "Không tìm thấy bàn cờ 64 ô trong PlayerGui"
+        return nil, GuiBoard.lastError, nil
     end
-
-    local now = os.clock()
-    if (not forceScan) and (now - GuiBoard.lastFullScan) < 2.5 then
-        return nil, "Đang chờ quét GUI"
+    local fen, err, summary = extractBoardFromInfo(info)
+    if not fen then
+        GuiBoard.lastError = err
+        return nil, err, nil
     end
-    GuiBoard.lastFullScan = now
-
-    local container = findGuiBoardContainer()
-    if not container then
-        return nil, "Không tìm thấy bàn cờ 64 ô trong PlayerGui"
-    end
-    GuiBoard.cachedBoard = container
-    return extractBoardFromContainer(container)
+    GuiBoard.lastError = nil
+    return fen, nil, summary
 end
 
--- Đọc trực tiếp quân cờ GUI nằm bên trong vùng chữ nhật rect={x,y,w,h} người dùng vừa khoanh
--- Trả về: (validFen, err, draftFen)
+-- Đọc quân cờ GUI trong vùng chữ nhật rect={x,y,w,h} (kiểm định chặt để chặn nước đi ảo)
+-- Trả về: (validFen, err, draftFen, summary)
 local function readBoardFromGuiRect(rect)
     if not rect or rect.w < 40 or rect.h < 40 then
-        return nil, "Vùng chọn quá nhỏ", nil
+        return nil, "Vùng chọn quá nhỏ", nil, nil
     end
     local pgui = localPlayer and localPlayer:FindFirstChild("PlayerGui")
-    if not pgui then return nil, "Không có PlayerGui", nil end
+    if not pgui then return nil, "Không có PlayerGui", nil, nil end
     local okD, descs = pcall(function() return pgui:GetDescendants() end)
-    if not okD or type(descs) ~= "table" then return nil, "Không đọc được PlayerGui", nil end
+    if not okD or type(descs) ~= "table" then return nil, "Không đọc được PlayerGui", nil, nil end
 
     -- 1. Ưu tiên container 64 ô trùng vùng đã chọn
-    local bestContainer, bestOverlap = nil, 0
+    local bestInfo, bestOverlap = nil, 0
     for _, d in ipairs(descs) do
         if not isOwnGui(d) and d:IsA("GuiObject") and isInstanceVisible(d) then
             local sz = d.AbsoluteSize
             if sz.X >= 100 and sz.Y >= 100 then
-                local pos = d.AbsolutePosition
+                local pos = toScreenPos(d)
                 local ox = math.max(0, math.min(rect.x + rect.w, pos.X + sz.X) - math.max(rect.x, pos.X))
                 local oy = math.max(0, math.min(rect.y + rect.h, pos.Y + sz.Y) - math.max(rect.y, pos.Y))
                 local overlap = ox * oy
                 local refArea = math.max(1, math.min(rect.w * rect.h, sz.X * sz.Y))
                 if overlap / refArea >= 0.45 and overlap > bestOverlap then
-                    local sqMap = collectGridSquares(d)
-                    if sqMap then
+                    local sqInfo = collectGridSquares(d)
+                    if sqInfo then
                         bestOverlap = overlap
-                        bestContainer = d
+                        bestInfo = sqInfo
                     end
                 end
             end
         end
     end
-    if bestContainer then
-        local fen, err = extractBoardFromContainer(bestContainer)
+    if bestInfo then
+        local fen, err, summary = extractBoardFromInfo(bestInfo)
         if fen then
-            GuiBoard.cachedBoard = bestContainer
-            return fen, nil, nil
+            GuiBoard.cachedInfo = bestInfo
+            return fen, nil, nil, summary
         end
+        return nil, err or "Đã thấy bàn 64 ô trong vùng chọn nhưng chưa đọc được quân", nil, nil
     end
 
-    -- 2. Quét trực tiếp mọi GuiObject có thể nhận diện quân cờ nằm trong rect
-    local board = {}
-    for i = 1, 64 do board[i] = 0 end
-    local padX, padY = rect.w * 0.04, rect.h * 0.04
+    -- 2. Quét dự phòng (KHÔNG chấp nhận ký tự đơn rời rạc, tránh đọc nhầm chữ thành vua/hậu ảo!)
+    local rawGrid = {}
+    for r = 1, 8 do rawGrid[r] = {0,0,0,0,0,0,0,0} end
+    local padX, padY = rect.w * 0.03, rect.h * 0.03
     local matchedInsts = {}
-    local mapped = 0
+    local mapped, conflicts, opaqueImgCount = 0, 0, 0
 
     for _, d in ipairs(descs) do
-        if not isOwnGui(d) and d:IsA("GuiObject") and isInstanceVisible(d) then
+        if not isOwnGui(d) and d:IsA("GuiObject") and isInstanceVisible(d) and not isIgnoredUiName(d.Name) then
             local sz = d.AbsoluteSize
-            -- Bỏ qua container quá lớn (> 2 ô)
-            if sz.X >= 8 and sz.Y >= 8 and sz.X <= rect.w * 0.35 and sz.Y <= rect.h * 0.35 then
-                local pos = d.AbsolutePosition
+            if sz.X >= 8 and sz.Y >= 8 and sz.X <= rect.w * 0.25 and sz.Y <= rect.h * 0.25 then
+                local pos = toScreenPos(d)
                 local cx, cy = pos.X + sz.X * 0.5, pos.Y + sz.Y * 0.5
                 if cx >= rect.x - padX and cx <= rect.x + rect.w + padX
                     and cy >= rect.y - padY and cy <= rect.y + rect.h + padY then
-                    -- Tránh đếm trùng cả cha lẫn con của cùng 1 quân
                     local skip = false
                     local cur = d.Parent
                     while cur do
@@ -1651,18 +2361,22 @@ local function readBoardFromGuiRect(rect)
                         cur = cur.Parent
                     end
                     if not skip then
-                        local p = detectPieceOnInstance(d)
+                        if (d:IsA("ImageLabel") or d:IsA("ImageButton")) and isImageVisiblyRendered(d) then
+                            local okI, img = pcall(function() return d.Image end)
+                            if okI and type(img) == "string" and img:match("^rbxassetid://%d+$") then
+                                opaqueImgCount = opaqueImgCount + 1
+                            end
+                        end
+                        local p = detectPieceOnInstance(d, { inSquare = false, allowSingleChar = false })
                         if p then
-                            local col = math.floor(((cx - rect.x) / rect.w) * 8) + 1
-                            local row = math.floor(((cy - rect.y) / rect.h) * 8) + 1
-                            col = math.max(1, math.min(8, col))
-                            row = math.max(1, math.min(8, row))
-                            local rank = 9 - row
-                            local sq = (rank - 1) * 8 + col
-                            if board[sq] == 0 then
-                                board[sq] = p
+                            local col = math.max(1, math.min(8, math.floor(((cx - rect.x) / rect.w) * 8) + 1))
+                            local row = math.max(1, math.min(8, math.floor(((cy - rect.y) / rect.h) * 8) + 1))
+                            if rawGrid[row][col] == 0 then
+                                rawGrid[row][col] = p
                                 matchedInsts[d] = true
                                 mapped = mapped + 1
+                            else
+                                conflicts = conflicts + 1
                             end
                         end
                     end
@@ -1672,16 +2386,51 @@ local function readBoardFromGuiRect(rect)
     end
 
     if mapped == 0 then
-        return nil, "Không nhận diện được quân GUI trong vùng vừa chọn", nil
+        if opaqueImgCount >= 2 then
+            return nil, string.format("Vùng chọn có %d ảnh rbxassetid ẩn (chưa đọc được mặt quân)", opaqueImgCount), nil, nil
+        end
+        return nil, "Không nhận diện được quân GUI hợp lệ trong vùng vừa chọn", nil, nil
     end
 
-    local turn = detectGuiTurn() or 1
+    local turn, myColor = detectGuiTurn()
+    turn = turn or 1
+    local isFlipped = detectBoardFlip(rect, rawGrid, myColor)
+    local board = {}
+    for i = 1, 64 do board[i] = 0 end
+    for r = 1, 8 do
+        for c = 1, 8 do
+            local rank = isFlipped and r or (9 - r)
+            local file = isFlipped and (9 - c) or c
+            board[(rank - 1) * 8 + file] = rawGrid[r][c]
+        end
+    end
+
     local draftFen = ChessHintEngine.boardToFEN(board, turn, 0, 0)
+    -- Quét tự do (không có khung 64 ô) yêu cầu >= 4 quân và ít trùng ô
+    if mapped < 4 then
+        return nil, string.format("Chỉ đọc được %d quân rời (nghi nhiễu — đã chặn để tránh gợi ý sai)", mapped), draftFen, nil
+    end
+    if conflicts > mapped * 0.25 then
+        return nil, string.format("Phát hiện %d ô bị chồng quân (đã chặn để tránh gợi ý sai)", conflicts), draftFen, nil
+    end
+
     local st, err = ChessHintEngine.parseFEN(draftFen, true)
     if not st then
-        return nil, "Bản nháp GUI chưa đủ/sai: " .. tostring(err), draftFen
+        return nil, "Bản nháp GUI chưa hợp lệ: " .. tostring(err), draftFen, nil
     end
-    return draftFen, nil, nil
+
+    local summary = {
+        fen = draftFen,
+        pieceCount = st.pieceCount,
+        whiteCount = st.whiteCount,
+        blackCount = st.blackCount,
+        turn = turn,
+        isFlipped = isFlipped,
+        rect = rect,
+        named = false,
+        layoutKind = "loose-rect",
+    }
+    return draftFen, nil, nil, summary
 end
 
 -- ---------- TẦNG 3: OCR PIXEL (chỉ dùng khi executor hỗ trợ) ----------
@@ -1689,6 +2438,7 @@ local OCR = {
     boardRect = nil,
     autoRect = nil,
     lastAutoDetect = 0,
+    lastBoardFlipped = false,
 }
 
 local function hasPixelAPI()
@@ -1795,20 +2545,28 @@ local function readBoardFromOCR()
 
     local cellW = rect.w / 8
     local cellH = rect.h / 8
-    local board = {}
-    for i = 1, 64 do board[i] = 0 end
-
-    for rankIdx = 1, 8 do
-        for fileIdx = 1, 8 do
-            local cx = rect.x + (fileIdx - 0.5) * cellW
-            local cy = rect.y + (rankIdx - 0.5) * cellH
-            local p = readCell(cx, cy, math.min(cellW, cellH))
-            local rank = 9 - rankIdx
-            board[(rank - 1) * 8 + fileIdx] = p
+    local rawGrid = {}
+    for r = 1, 8 do
+        rawGrid[r] = {}
+        for c = 1, 8 do
+            local cx = rect.x + (c - 0.5) * cellW
+            local cy = rect.y + (r - 0.5) * cellH
+            rawGrid[r][c] = readCell(cx, cy, math.min(cellW, cellH))
         end
     end
 
-    local turn = detectGuiTurn() or 1
+    local turn, myColor = detectGuiTurn()
+    turn = turn or 1
+    local isFlipped = detectBoardFlip(rect, rawGrid, myColor)
+    local board = {}
+    for r = 1, 8 do
+        for c = 1, 8 do
+            local rank = isFlipped and r or (9 - r)
+            local file = isFlipped and (9 - c) or c
+            board[(rank - 1) * 8 + file] = rawGrid[r][c]
+        end
+    end
+
     local fen = ChessHintEngine.boardToFEN(board, turn, 0, 0)
     local st, err = ChessHintEngine.parseFEN(fen, true)
     if not st then
@@ -1834,19 +2592,38 @@ local function boardSignature()
     return table.concat(sig, "|")
 end
 
--- Quét tổng hợp theo thứ tự ưu tiên: Game FEN -> GUI vùng đã chọn -> 2D GUI -> Pixel OCR
+-- Quét tổng hợp theo thứ tự ưu tiên:
+-- 1) Game FEN thật (đã kiểm định strict)
+-- 2) Tự khoanh vùng GUI 64 ô
+-- 3) Vùng chọn thủ công (chỉ nhận khi qua kiểm định chống nhiễu!)
+-- 4) Pixel OCR (nếu executor hỗ trợ)
 local lastOCRSignature = nil
 local function detectBestBoardFEN(forceScan)
     local fen = findGameFEN(forceScan)
-    if fen then return fen, "Game", nil end
-
-    if OCR.boardRect then
-        local rectFen = readBoardFromGuiRect(OCR.boardRect)
-        if rectFen then return rectFen, "GUI vùng chọn", nil end
+    if fen then
+        local autoInfo = GuiBoard.cachedInfo or autoDetectGuiBoard(false)
+        if autoInfo and autoInfo.rect then
+            OCR.autoRect = autoInfo.rect
+            OCR.lastBoardFlipped = autoInfo.isVisualFlipped == true
+        end
+        return fen, "Game", nil, { rect = OCR.autoRect, isFlipped = OCR.lastBoardFlipped }
     end
 
-    local guiFen, guiErr = readBoardFromGui(forceScan)
-    if guiFen then return guiFen, "GUI", nil end
+    local guiFen, guiErr, guiSummary = readBoardFromGui(forceScan)
+    if guiFen and guiSummary then
+        OCR.autoRect = guiSummary.rect
+        OCR.lastBoardFlipped = guiSummary.isFlipped == true
+        return guiFen, "Tự khoanh GUI", nil, guiSummary
+    end
+
+    if OCR.boardRect then
+        local rectFen, rectErr, _, rectSummary = readBoardFromGuiRect(OCR.boardRect)
+        if rectFen and rectSummary then
+            OCR.lastBoardFlipped = rectSummary.isFlipped == true
+            return rectFen, "GUI vùng chọn", nil, rectSummary
+        end
+        guiErr = rectErr or guiErr
+    end
 
     if hasPixelAPI() then
         local rect = OCR.boardRect or OCR.autoRect
@@ -1854,18 +2631,23 @@ local function detectBestBoardFEN(forceScan)
         if forceScan or (not rect) or (sig and sig ~= lastOCRSignature) then
             if sig then lastOCRSignature = sig end
             local ocrFen, ocrErr = readBoardFromOCR()
-            if ocrFen then return ocrFen, "OCR", nil end
-            return nil, nil, ocrErr or guiErr
+            if ocrFen then
+                return ocrFen, "OCR", nil, { rect = OCR.boardRect or OCR.autoRect, isFlipped = OCR.lastBoardFlipped }
+            end
+            return nil, nil, ocrErr or guiErr, nil
         end
     end
 
-    return nil, nil, guiErr or "Không tìm thấy FEN hợp lệ"
+    return nil, nil, guiErr or "Không tìm thấy bàn cờ hợp lệ", nil
 end
 
 -- ---------- CÔNG CỤ DEBUG (F9 CONSOLE) ----------
 local function debugScanGame()
-    print("=== [ngphu hub v7] QUÉT FEN & BÀN CỜ ===")
-    print("API getpixelcolor:", hasPixelAPI() and "CÓ" or "KHÔNG (mobile/Delta thường không có)")
+    local inset = getGuiInset()
+    print("=== [ngphu hub v8] QUÉT BÀN CỜ & TỰ KHOANH VÙNG ===")
+    print(string.format("GuiInset: (%d, %d) | getpixelcolor: %s",
+        math.floor(inset.X), math.floor(inset.Y),
+        hasPixelAPI() and "CÓ" or "KHÔNG (mobile/Delta thường không có)"))
 
     local validCount, rejectedCount = 0, 0
     for _, entry in ipairs(getScanContainers()) do
@@ -1877,7 +2659,7 @@ local function debugScanGame()
                         local okV, v = pcall(function() return d.Value end)
                         if okV and type(v) == "string" and v:find("/", 1, true) then
                             local clean, err = ChessHintEngine.extractFEN(v, false)
-                            if clean then
+                            if clean and ChessHintEngine.parseFEN(clean, true) then
                                 validCount = validCount + 1
                                 print("[FEN HỢP LỆ - StringValue]", d:GetFullName(), "=", clean)
                             else
@@ -1894,7 +2676,7 @@ local function debugScanGame()
                         for k, v in pairs(attrs) do
                             if type(v) == "string" and v:find("/", 1, true) then
                                 local clean, err = ChessHintEngine.extractFEN(v, false)
-                                if clean then
+                                if clean and ChessHintEngine.parseFEN(clean, true) then
                                     validCount = validCount + 1
                                     print("[FEN HỢP LỆ - Attr]", d:GetFullName(), k, "=", clean)
                                 else
@@ -1912,22 +2694,49 @@ local function debugScanGame()
         end
     end
 
-    local guiContainer = findGuiBoardContainer()
-    if guiContainer then
-        local guiFen, guiErr = extractBoardFromContainer(guiContainer)
-        print("[GUI BOARD]", guiContainer:GetFullName(), "-> FEN:", guiFen or ("KHÔNG ĐỌC ĐƯỢC: " .. tostring(guiErr)))
-        local okC, children = pcall(function() return guiContainer:GetChildren() end)
-        if okC and type(children) == "table" then
-            local samples = {}
-            for i = 1, math.min(6, #children) do
-                local ch = children[i]
-                samples[#samples+1] = ch.ClassName .. ":" .. ch.Name
+    local info = autoDetectGuiBoard(true)
+    if info then
+        local r = info.rect
+        print(string.format("[TỰ KHOANH VÙNG] %s | layout=%s | rect=(%d,%d %dx%d) | checker=%.2f | named=%s",
+            info.container:GetFullName(), tostring(info.layoutKind),
+            math.floor(r.x), math.floor(r.y), math.floor(r.w), math.floor(r.h),
+            info.checkerScore or 0, tostring(info.named)))
+        local guiFen, guiErr, summary = extractBoardFromInfo(info)
+        if guiFen and summary then
+            print(string.format("[GUI BOARD] FEN=%s | %d quân (W:%d B:%d) | flipped=%s",
+                guiFen, summary.pieceCount, summary.whiteCount, summary.blackCount, tostring(summary.isFlipped)))
+        else
+            print("[GUI BOARD] CHƯA ĐỌC ĐƯỢC QUÂN:", tostring(guiErr))
+        end
+        -- In mẫu vài ô & phần tử con để dễ kiểm tra cấu trúc game
+        for idx = 1, math.min(6, #info.tiles) do
+            local tile = info.tiles[idx]
+            local extra = {}
+            local okTD, tDescs = pcall(function() return tile:GetDescendants() end)
+            if okTD and type(tDescs) == "table" then
+                for j = 1, math.min(4, #tDescs) do
+                    local td = tDescs[j]
+                    local infoStr = td.ClassName .. ":" .. td.Name
+                    if td:IsA("ImageLabel") or td:IsA("ImageButton") then
+                        local okI, img = pcall(function() return td.Image end)
+                        if okI and img ~= "" then infoStr = infoStr .. "[" .. img:sub(1, 36) .. "]" end
+                    elseif td:IsA("TextLabel") or td:IsA("TextButton") then
+                        local okT, txt = pcall(function() return td.Text end)
+                        if okT and txt ~= "" then infoStr = infoStr .. "('" .. txt:sub(1, 16) .. "')" end
+                    end
+                    extra[#extra+1] = infoStr
+                end
             end
-            print("[GUI SAMPLE]", table.concat(samples, ", "))
+            print(string.format("  [Ô mẫu %d] %s:%s -> %s",
+                idx, tile.ClassName, tile.Name,
+                (#extra > 0) and table.concat(extra, ", ") or "(trống)"))
         end
     else
-        print("[GUI BOARD] Không tìm thấy frame 64 ô")
+        print("[TỰ KHOANH VÙNG] Không tìm thấy khung bàn cờ 64 ô trong PlayerGui")
     end
+
+    local turn, myColor = detectGuiTurn()
+    print("[LƯỢT ĐI] turn=", tostring(turn), "| myColor=", tostring(myColor))
 
     local remoteCount = 0
     local okR, rDescs = pcall(function() return ReplicatedStorage:GetDescendants() end)
@@ -1950,7 +2759,7 @@ local function debugScanGame()
 end
 
 -- ============================================================
--- PHẦN 5: CALIBRATE VÙNG BÀN CỜ + MỞ MENU MÃ FEN (COPY / DÁN)
+-- PHẦN 5: TỰ KHOANH VÙNG + CALIBRATE + TÔ SÁNG Ô + MENU MÃ FEN
 -- ============================================================
 local calibrating = false
 local calStep = 0
@@ -1958,6 +2767,64 @@ local calStart = nil
 local calStartedAt = 0
 local calBox = nil
 local lastPopupSource = nil
+local outlineHideToken = 0
+local activeHighlightCtx = nil -- { rect, isFlipped }
+
+local function clearMoveHighlight()
+    moveFromBox.Visible = false
+    moveToBox.Visible = false
+end
+
+local function hideBoardOutline()
+    outlineHideToken = outlineHideToken + 1
+    boardOutline.Visible = false
+end
+
+local function showBoardOutline(rect, color, autoHideSec)
+    if not rect or rect.w < 40 or rect.h < 40 then
+        boardOutline.Visible = false
+        return
+    end
+    outlineHideToken = outlineHideToken + 1
+    local myToken = outlineHideToken
+    boardOutline.Position = UDim2.new(0, math.floor(rect.x), 0, math.floor(rect.y))
+    boardOutline.Size = UDim2.new(0, math.floor(rect.w), 0, math.floor(rect.h))
+    boardOutlineStroke.Color = color or Color3.fromRGB(68, 224, 148)
+    boardOutline.Visible = true
+    if autoHideSec and autoHideSec > 0 then
+        task.delay(autoHideSec, function()
+            if outlineHideToken == myToken and boardOutline and boardOutline.Parent then
+                boardOutline.Visible = false
+            end
+        end)
+    end
+end
+
+local function showMoveHighlight(rect, isFlipped, fromStr, toStr)
+    if not rect or rect.w < 40 or rect.h < 40 then
+        clearMoveHighlight()
+        return
+    end
+    local fSq = ChessHintEngine.parseSqName(fromStr)
+    local tSq = ChessHintEngine.parseSqName(toStr)
+    if not fSq or not tSq then
+        clearMoveHighlight()
+        return
+    end
+    local cellW = rect.w / 8
+    local cellH = rect.h / 8
+    local function placeBox(box, sq)
+        local file = ChessHintEngine.sqFile(sq)
+        local rank = ChessHintEngine.sqRank(sq)
+        local col = isFlipped and (9 - file) or file
+        local row = isFlipped and rank or (9 - rank)
+        box.Position = UDim2.new(0, math.floor(rect.x + (col - 1) * cellW), 0, math.floor(rect.y + (row - 1) * cellH))
+        box.Size = UDim2.new(0, math.ceil(cellW), 0, math.ceil(cellH))
+        box.Visible = true
+    end
+    placeBox(moveFromBox, fSq)
+    placeBox(moveToBox, tSq)
+end
 
 local function copyTextToClipboard(text)
     if type(text) ~= "string" or text == "" then return false end
@@ -1983,7 +2850,6 @@ local function positionFenPopupNearRect(rect)
     local tx = 16
     local ty = math.floor((vp.Y - ph) * 0.5)
     if rect then
-        -- Ưu tiên đặt bên trái vùng bàn cờ nếu còn chỗ, không thì đặt phía trên/dưới
         if rect.x - pw - 12 >= 8 then
             tx = rect.x - pw - 12
             ty = rect.y + (rect.h - ph) * 0.5
@@ -2000,41 +2866,71 @@ local function positionFenPopupNearRect(rect)
     fenPopup.Position = UDim2.new(0, tx, 0, ty)
 end
 
-local function refreshFenPopupForRect(rect)
-    local chosenFen, chosenSrc, statusMsg, statusColor = nil, nil, nil, Color3.fromRGB(205,212,230)
+local function refreshFenPopupForRect(rect, preferAuto)
+    local chosenFen, chosenSrc, chosenSummary = nil, nil, nil
+    local statusMsg, statusColor = nil, Color3.fromRGB(205,212,230)
 
     -- 1. FEN thật từ game
     local gameFen = findGameFEN(true)
     if gameFen then
         chosenFen, chosenSrc = gameFen, "Game"
-        statusMsg = "Nguồn: Game FEN (hợp lệ) — bấm Copy hoặc Dán & Phân tích"
+        local st = ChessHintEngine.parseFEN(gameFen, true)
+        statusMsg = string.format("Nguồn: Game FEN (%d quân) — hợp lệ", st and st.pieceCount or 0)
         statusColor = Color3.fromRGB(130,236,174)
     end
 
-    -- 2. Đọc quân GUI trong đúng vùng vừa chọn
-    local guiRectDraft, guiRectErr = nil, nil
-    if not chosenFen and rect then
-        local rf, rerr, rdraft = readBoardFromGuiRect(rect)
-        if rf then
-            chosenFen, chosenSrc = rf, "GUI vùng chọn"
-            statusMsg = "Nguồn: GUI vùng đã chọn (hợp lệ)"
+    -- 2. Tự khoanh vùng GUI 64 ô
+    local guiErr, guiDraft = nil, nil
+    if not chosenFen and preferAuto then
+        local gf, ge, gsum = readBoardFromGui(true)
+        if gf and gsum then
+            chosenFen, chosenSrc, chosenSummary = gf, "Tự khoanh GUI", gsum
+            rect = gsum.rect or rect
+            OCR.autoRect = gsum.rect
+            OCR.lastBoardFlipped = gsum.isFlipped == true
+            statusMsg = string.format("Tự khoanh GUI: %d quân (W:%d B:%d)%s",
+                gsum.pieceCount, gsum.whiteCount, gsum.blackCount,
+                gsum.isFlipped and " | Lật Đen" or "")
             statusColor = Color3.fromRGB(130,236,174)
         else
-            guiRectErr, guiRectDraft = rerr, rdraft
+            guiErr = ge
         end
     end
 
-    -- 3. Quét bàn 64 ô GUI toàn PlayerGui
-    if not chosenFen then
-        local gf = readBoardFromGui(true)
-        if gf then
-            chosenFen, chosenSrc = gf, "GUI"
-            statusMsg = "Nguồn: Bàn cờ 64 ô GUI (hợp lệ)"
+    -- 3. Đọc quân GUI trong đúng vùng chọn thủ công
+    if not chosenFen and rect then
+        local rf, rerr, rdraft, rsum = readBoardFromGuiRect(rect)
+        if rf and rsum then
+            chosenFen, chosenSrc, chosenSummary = rf, "GUI vùng chọn", rsum
+            OCR.lastBoardFlipped = rsum.isFlipped == true
+            statusMsg = string.format("Vùng chọn: %d quân (W:%d B:%d)%s",
+                rsum.pieceCount, rsum.whiteCount, rsum.blackCount,
+                rsum.isFlipped and " | Lật Đen" or "")
             statusColor = Color3.fromRGB(130,236,174)
+        else
+            guiErr = rerr or guiErr
+            guiDraft = rdraft
         end
     end
 
-    -- 4. OCR pixel nếu executor có getpixelcolor
+    -- 4. Quét bàn 64 ô toàn PlayerGui (nếu chưa chạy ở bước 2)
+    if not chosenFen and not preferAuto then
+        local gf, ge, gsum = readBoardFromGui(true)
+        if gf and gsum then
+            chosenFen, chosenSrc, chosenSummary = gf, "Tự khoanh GUI", gsum
+            rect = gsum.rect or rect
+            OCR.autoRect = gsum.rect
+            OCR.lastBoardFlipped = gsum.isFlipped == true
+            statusMsg = string.format("Tự khoanh GUI: %d quân (W:%d B:%d)%s",
+                gsum.pieceCount, gsum.whiteCount, gsum.blackCount,
+                gsum.isFlipped and " | Lật Đen" or "")
+            statusColor = Color3.fromRGB(130,236,174)
+        elseif not guiErr then
+            guiErr = ge
+        end
+    end
+
+    -- 5. OCR pixel nếu executor có getpixelcolor
     local ocrDraft, ocrErr = nil, nil
     if not chosenFen and hasPixelAPI() then
         local of, oerr, odraft = readBoardFromOCR()
@@ -2047,43 +2943,30 @@ local function refreshFenPopupForRect(rect)
         end
     end
 
-    -- 5. Fallback bản nháp / FEN hợp lệ gần nhất / ô fenBox
     if chosenFen then
         fenPopupBox.Text = chosenFen
         fenPopupBox.TextColor3 = Color3.fromRGB(170,235,195)
         lastPopupSource = chosenSrc
-    elseif guiRectDraft then
-        fenPopupBox.Text = guiRectDraft
+    elseif guiDraft then
+        fenPopupBox.Text = guiDraft
         fenPopupBox.TextColor3 = Color3.fromRGB(255,214,130)
-        lastPopupSource = "Bản nháp GUI"
-        statusMsg = tostring(guiRectErr) .. " — kiểm tra/sửa rồi dán phân tích"
-        statusColor = Color3.fromRGB(255,205,120)
+        lastPopupSource = nil
+        statusMsg = tostring(guiErr or "Bản nháp nghi nhiễu — kiểm tra kỹ trước khi phân tích")
+        statusColor = Color3.fromRGB(255,196,110)
     elseif ocrDraft then
         fenPopupBox.Text = ocrDraft
         fenPopupBox.TextColor3 = Color3.fromRGB(255,214,130)
-        lastPopupSource = "Bản nháp OCR"
-        statusMsg = tostring(ocrErr) .. " — kiểm tra/sửa rồi dán phân tích"
-        statusColor = Color3.fromRGB(255,205,120)
-    elseif lastValidFEN then
-        fenPopupBox.Text = lastValidFEN
-        fenPopupBox.TextColor3 = Color3.fromRGB(170,235,195)
-        lastPopupSource = lastValidSource or "FEN gần nhất"
-        statusMsg = "Chưa đọc mới từ vùng chọn — hiện FEN hợp lệ gần nhất"
-        statusColor = Color3.fromRGB(255,210,125)
-    elseif fenBox.Text ~= "" then
-        fenPopupBox.Text = fenBox.Text
-        fenPopupBox.TextColor3 = Color3.fromRGB(232,236,246)
-        lastPopupSource = "Thủ công"
-        statusMsg = "Chưa tự đọc được vùng này — hiện FEN trong ô nhập"
-        statusColor = Color3.fromRGB(255,205,120)
+        lastPopupSource = nil
+        statusMsg = tostring(ocrErr or "Bản nháp OCR — kiểm tra kỹ trước khi phân tích")
+        statusColor = Color3.fromRGB(255,196,110)
     else
         fenPopupBox.Text = ""
         fenPopupBox.TextColor3 = Color3.fromRGB(232,236,246)
         lastPopupSource = nil
         if not hasPixelAPI() then
-            statusMsg = "Chưa đọc được GUI và executor thiếu getpixelcolor — nhập/dán FEN vào ô dưới"
+            statusMsg = tostring(guiErr or "Chưa đọc được quân GUI (thiếu getpixelcolor) — xem F9 hoặc dán FEN")
         else
-            statusMsg = tostring(ocrErr or guiRectErr or "Chưa đọc được FEN từ vùng đã chọn")
+            statusMsg = tostring(ocrErr or guiErr or "Chưa đọc được FEN hợp lệ từ vùng này")
         end
         statusColor = Color3.fromRGB(255,190,120)
     end
@@ -2093,7 +2976,7 @@ local function refreshFenPopupForRect(rect)
     fenCopyBtn.Text = "Copy FEN"
     positionFenPopupNearRect(rect)
     fenPopup.Visible = true
-    return chosenFen, chosenSrc
+    return chosenFen, chosenSrc, chosenSummary, guiErr
 end
 
 local function startCalibrate()
@@ -2111,9 +2994,9 @@ local function startCalibrate()
         ZIndex=10,
     }, screenGui)
     create("UIStroke",{Color=Color3.fromRGB(255,255,255),Thickness=2},calBox)
-    bestMoveLabel.Text = "Calibrate: chạm góc trên-trái bàn cờ"
+    bestMoveLabel.Text = "Khoanh tay: chạm góc trên-trái"
     bestMoveLabel.TextColor3 = Color3.fromRGB(255,222,130)
-    detailLabel.Text = "Sau đó chạm góc dưới-phải để hiện menu mã FEN"
+    detailLabel.Text = "Sau đó chạm góc dưới-phải bàn cờ"
     statsLabel.Text = "Đang chờ chạm..."
 end
 
@@ -2121,11 +3004,11 @@ UserInputService.InputBegan:Connect(function(input)
     if not calibrating then return end
     if (os.clock() - calStartedAt) < 0.15 then return end
     if input.UserInputType == Enum.UserInputType.Touch or input.UserInputType == Enum.UserInputType.MouseButton1 then
-        local pos = input.Position
+        local pos = inputToScreenPos(input.Position)
         if calStep == 0 then
             calStart = pos
             calStep = 1
-            bestMoveLabel.Text = "Calibrate: chạm góc dưới-phải bàn cờ"
+            bestMoveLabel.Text = "Khoanh tay: chạm góc dưới-phải"
         elseif calStep == 1 then
             local x1, y1 = math.min(calStart.X, pos.X), math.min(calStart.Y, pos.Y)
             local x2, y2 = math.max(calStart.X, pos.X), math.max(calStart.Y, pos.Y)
@@ -2137,22 +3020,29 @@ UserInputService.InputBegan:Connect(function(input)
             calibrating = false
             calStep = 0
             if calBox then
-                calBox.Position = UDim2.new(0, OCR.boardRect.x, 0, OCR.boardRect.y)
-                calBox.Size = UDim2.new(0, OCR.boardRect.w, 0, OCR.boardRect.h)
+                calBox.Position = UDim2.new(0, math.floor(OCR.boardRect.x), 0, math.floor(OCR.boardRect.y))
+                calBox.Size = UDim2.new(0, math.floor(OCR.boardRect.w), 0, math.floor(OCR.boardRect.h))
                 local boxRef = calBox
                 task.delay(1.5, function()
                     if boxRef and boxRef.Parent then boxRef:Destroy() end
                     if calBox == boxRef then calBox = nil end
                 end)
             end
-            local gotFen, gotSrc = refreshFenPopupForRect(OCR.boardRect)
-            bestMoveLabel.Text = "Đã lưu vùng bàn cờ!"
-            bestMoveLabel.TextColor3 = Color3.fromRGB(130,236,174)
-            detailLabel.Text = string.format("Vùng: %dx%d tại (%d,%d)%s",
-                math.floor(side), math.floor(side),
-                math.floor(OCR.boardRect.x), math.floor(OCR.boardRect.y),
-                gotFen and (" | Đã mở mã FEN ("..tostring(gotSrc)..")") or " | Đã mở menu FEN")
-            statsLabel.Text = "Copy mã FEN hoặc bấm 'Dán & Phân tích'"
+            showBoardOutline(OCR.boardRect, Color3.fromRGB(92, 168, 255), 3.0)
+            local gotFen, gotSrc, _, readErr = refreshFenPopupForRect(OCR.boardRect, false)
+            if gotFen then
+                bestMoveLabel.Text = "Đã khoanh & đọc hợp lệ!"
+                bestMoveLabel.TextColor3 = Color3.fromRGB(130,236,174)
+                detailLabel.Text = string.format("Vùng %dx%d | Nguồn: %s",
+                    math.floor(side), math.floor(side), tostring(gotSrc))
+                statsLabel.Text = "Đã mở menu FEN — copy hoặc phân tích"
+            else
+                clearMoveHighlight()
+                bestMoveLabel.Text = "Đã lưu vùng (chưa đủ dữ liệu)"
+                bestMoveLabel.TextColor3 = Color3.fromRGB(255,210,120)
+                detailLabel.Text = tostring(readErr or "Không đọc được quân hợp lệ trong vùng")
+                statsLabel.Text = "Đã chặn gợi ý ảo — thử Tự khoanh vùng hoặc F9"
+            end
         end
     end
 end)
@@ -2189,7 +3079,7 @@ fenPasteAnalyzeBtn.MouseButton1Click:Connect(function()
     local txt = fenPopupBox.Text
     fenBox.Text = txt
     if doHintFromFEN then
-        local ok = doHintFromFEN(txt, lastPopupSource or "Vùng chọn", true, true)
+        local ok = doHintFromFEN(txt, lastPopupSource or "Thủ công", true, true, activeHighlightCtx)
         if ok then
             fenPopupStatus.Text = "Đã dán vào ô FEN và đang phân tích!"
             fenPopupStatus.TextColor3 = Color3.fromRGB(130,236,174)
@@ -2201,11 +3091,11 @@ fenPasteAnalyzeBtn.MouseButton1Click:Connect(function()
 end)
 
 fenRefreshBtn.MouseButton1Click:Connect(function()
-    refreshFenPopupForRect(OCR.boardRect)
+    refreshFenPopupForRect(OCR.autoRect or OCR.boardRect, true)
 end)
 
 -- ============================================================
--- PHẦN 6: LOGIC HINT
+-- PHẦN 6: LOGIC HINT (CÓ XÁC MINH NƯỚC ĐI BẮT BUỘC)
 -- ============================================================
 local hintEnabled = false
 local autoDetectEnabled = true
@@ -2218,6 +3108,7 @@ local function clearHintDisplay(msg, sub)
     bestMoveLabel.TextColor3=Color3.fromRGB(182,190,212)
     detailLabel.Text=msg or ""
     statsLabel.Text=sub or ""
+    clearMoveHighlight()
 end
 
 local function cancelSearch() searchToken = searchToken + 1 end
@@ -2237,11 +3128,12 @@ local function formatTurn(turn)
     return ""
 end
 
-doHintFromFEN = function(rawFen, sourceLabel, isManual, forceRecompute)
+doHintFromFEN = function(rawFen, sourceLabel, isManual, forceRecompute, highlightCtx)
     local cleanFen, extractErr = ChessHintEngine.extractFEN(rawFen, isManual)
     if not cleanFen then
         if isManual then
             cancelSearch()
+            clearMoveHighlight()
             bestMoveLabel.Text = "Lỗi FEN"
             bestMoveLabel.TextColor3 = Color3.fromRGB(255,120,120)
             detailLabel.Text = tostring(extractErr or "FEN không hợp lệ")
@@ -2258,6 +3150,7 @@ doHintFromFEN = function(rawFen, sourceLabel, isManual, forceRecompute)
     if not state then
         if isManual then
             cancelSearch()
+            clearMoveHighlight()
             bestMoveLabel.Text = "Lỗi FEN"
             bestMoveLabel.TextColor3 = Color3.fromRGB(255,120,120)
             detailLabel.Text = tostring(err)
@@ -2269,6 +3162,7 @@ doHintFromFEN = function(rawFen, sourceLabel, isManual, forceRecompute)
     lastFenProcessed = cleanFen
     lastValidFEN = cleanFen
     lastValidSource = sourceLabel
+    activeHighlightCtx = highlightCtx or (OCR.autoRect and { rect = OCR.autoRect, isFlipped = OCR.lastBoardFlipped } or (OCR.boardRect and { rect = OCR.boardRect, isFlipped = OCR.lastBoardFlipped } or nil))
     if (not isManual) and (not fenBox:IsFocused()) then
         fenBox.Text = cleanFen
     end
@@ -2279,6 +3173,10 @@ doHintFromFEN = function(rawFen, sourceLabel, isManual, forceRecompute)
     bestMoveLabel.TextColor3 = Color3.fromRGB(255,222,130)
     detailLabel.Text = formatTurn(state.turn) .. (sourceLabel and (" | "..sourceLabel) or "")
     statsLabel.Text = "Độ sâu tối đa: " .. tostring(selectedDepth)
+
+    -- Sao chép state riêng để kiểm chứng nước đi an toàn trước khi hiển thị
+    local verifyFen = cleanFen
+    local hlCtx = activeHighlightCtx
 
     task.spawn(function()
         local ok, res = pcall(function()
@@ -2299,6 +3197,7 @@ doHintFromFEN = function(rawFen, sourceLabel, isManual, forceRecompute)
         if (not isManual) and (not hintEnabled) then return end
         if not ok or type(res) ~= "table" or res.cancelled then return end
         if res.status=="checkmate" then
+            clearMoveHighlight()
             bestMoveLabel.Text="Chiếu hết!"
             bestMoveLabel.TextColor3=Color3.fromRGB(255,168,102)
             detailLabel.Text=formatTurn(res.turn).." không còn nước."
@@ -2306,6 +3205,7 @@ doHintFromFEN = function(rawFen, sourceLabel, isManual, forceRecompute)
             lastHintUci = nil
             return
         elseif res.status=="stalemate" then
+            clearMoveHighlight()
             bestMoveLabel.Text="Hòa cờ"
             bestMoveLabel.TextColor3=Color3.fromRGB(205,212,230)
             detailLabel.Text=formatTurn(res.turn).." hết nước."
@@ -2313,43 +3213,120 @@ doHintFromFEN = function(rawFen, sourceLabel, isManual, forceRecompute)
             lastHintUci = nil
             return
         end
+
+        -- Xác minh bắt buộc: ô đi phải có quân đúng lượt và nước đi phải hợp lệ 100%
+        local vState = ChessHintEngine.parseFEN(verifyFen, false)
+        local isLegal, legalErr = ChessHintEngine.verifyMove(vState, res.from, res.to, res.promotion)
+        if not isLegal then
+            clearMoveHighlight()
+            bestMoveLabel.Text = "Đã chặn nước ảo"
+            bestMoveLabel.TextColor3 = Color3.fromRGB(255,140,120)
+            detailLabel.Text = tostring(legalErr or "Nước gợi ý không tồn tại")
+            statsLabel.Text = ""
+            lastHintUci = nil
+            return
+        end
+
         local ps = res.promotion and (" ("..(PROMO_NAMES_VI[res.promotion] or res.promotion)..")") or ""
         bestMoveLabel.Text=string.format("%s → %s%s",res.from,res.to,ps)
         bestMoveLabel.TextColor3=Color3.fromRGB(130,236,174)
-        detailLabel.Text=formatTurn(res.turn).." | "..formatEval(res)..(sourceLabel and (" | "..sourceLabel) or "")
+        local pieceInfo = vState and vState.pieceCount and (string.format(" | %d quân", vState.pieceCount)) or ""
+        detailLabel.Text=formatTurn(res.turn).." | "..formatEval(res)..pieceInfo..(sourceLabel and (" | "..sourceLabel) or "")
         statsLabel.Text=string.format("Sâu %d | %d nút | %dms",
             res.depth or 0, res.nodes or 0, math.floor((res.elapsed or 0)*1000))
         lastHintUci = res.uci
+
+        if hlCtx and hlCtx.rect then
+            showMoveHighlight(hlCtx.rect, hlCtx.isFlipped == true, res.from, res.to)
+        else
+            clearMoveHighlight()
+        end
     end)
     return true
 end
 
 -- ============================================================
--- PHẦN 7: VÒNG LẶP TỰ ĐỘNG
+-- PHẦN 7: VÒNG LẶP TỰ ĐỘNG + HÀM TỰ KHOANH VÙNG
 -- ============================================================
 local autoLoopRunning = false
 
 local function runAutoDetectOnce(forceScan)
-    local fen, src, reason = detectBestBoardFEN(forceScan)
+    local fen, src, reason, summary = detectBestBoardFEN(forceScan)
     if fen then
-        doHintFromFEN(fen, src, false, false)
+        local hlCtx = nil
+        if summary and summary.rect then
+            hlCtx = { rect = summary.rect, isFlipped = summary.isFlipped == true }
+            showBoardOutline(summary.rect, Color3.fromRGB(68, 224, 148), 0)
+        end
+        doHintFromFEN(fen, src, false, false, hlCtx)
         return true
     end
-    -- Fallback cuối: nếu ô fenBox có FEN hợp lệ thì gợi ý luôn thay vì im lặng
-    if (not lastValidFEN) and fenBox.Text ~= "" then
-        local manualFen = ChessHintEngine.extractFEN(fenBox.Text, true)
-        if manualFen then
-            doHintFromFEN(manualFen, "Thủ công", false, false)
-            return true
+
+    -- Nếu tìm thấy khung bàn cờ 64 ô nhưng chưa đọc được mặt quân -> vẫn khoanh xanh, KHÔNG gợi ý bừa!
+    clearMoveHighlight()
+    if GuiBoard.cachedInfo and GuiBoard.cachedInfo.rect then
+        OCR.autoRect = GuiBoard.cachedInfo.rect
+        showBoardOutline(GuiBoard.cachedInfo.rect, Color3.fromRGB(255, 198, 96), 0)
+    end
+    cancelSearch()
+    lastFenProcessed = nil
+    lastValidFEN = nil
+    bestMoveLabel.Text = "Chưa đọc được bàn"
+    bestMoveLabel.TextColor3 = Color3.fromRGB(255,210,120)
+    detailLabel.Text = reason or "Chưa tìm thấy bàn cờ hợp lệ trong game"
+    statsLabel.Text = "Đã chặn gợi ý ảo — xem F9 hoặc dán FEN"
+    return false
+end
+
+local function runAutoRegionAction()
+    local info = autoDetectGuiBoard(true)
+    if info and info.rect then
+        OCR.autoRect = info.rect
+        OCR.boardRect = nil -- ưu tiên khung tự động mới khoanh
+        lastOCRSignature = nil
+        lastFenProcessed = nil
+        local gotFen, gotSrc, gsum, readErr = refreshFenPopupForRect(info.rect, true)
+        if gotFen then
+            local targetRect = (gsum and gsum.rect) or info.rect
+            local targetFlip = (gsum and gsum.isFlipped == true) or (info.isVisualFlipped == true)
+            showBoardOutline(targetRect, Color3.fromRGB(68, 224, 148), 0)
+            bestMoveLabel.Text = "Đã tự khoanh vùng!"
+            bestMoveLabel.TextColor3 = Color3.fromRGB(130,236,174)
+            local st = gsum or ChessHintEngine.parseFEN(gotFen, true)
+            detailLabel.Text = string.format("%dx%d | %d quân | %s",
+                math.floor(targetRect.w), math.floor(targetRect.h),
+                (st and st.pieceCount) or 0, tostring(gotSrc))
+            statsLabel.Text = targetFlip and "Góc nhìn: Đen (đã tự lật)" or "Góc nhìn: Trắng"
+            if hintEnabled then
+                doHintFromFEN(gotFen, gotSrc, false, true, { rect = targetRect, isFlipped = targetFlip })
+            end
+        else
+            clearMoveHighlight()
+            showBoardOutline(info.rect, Color3.fromRGB(255, 198, 96), 4.0)
+            bestMoveLabel.Text = "Đã khoanh khung 64 ô"
+            bestMoveLabel.TextColor3 = Color3.fromRGB(255,210,120)
+            detailLabel.Text = tostring(readErr or "Chưa đọc được mặt quân")
+            statsLabel.Text = "Đã chặn gợi ý bừa — bấm Debug (F9) để kiểm tra"
+        end
+    else
+        clearMoveHighlight()
+        hideBoardOutline()
+        local gotFen, gotSrc, _, readErr = refreshFenPopupForRect(nil, true)
+        if gotFen then
+            bestMoveLabel.Text = "Đọc được Game FEN!"
+            bestMoveLabel.TextColor3 = Color3.fromRGB(130,236,174)
+            detailLabel.Text = "Nguồn: " .. tostring(gotSrc)
+            statsLabel.Text = "Đã mở menu FEN"
+            if hintEnabled then
+                doHintFromFEN(gotFen, gotSrc, false, true, nil)
+            end
+        else
+            bestMoveLabel.Text = "Không thấy bàn 64 ô"
+            bestMoveLabel.TextColor3 = Color3.fromRGB(255,150,120)
+            detailLabel.Text = tostring(readErr or "Không tự tìm thấy khung bàn cờ GUI")
+            statsLabel.Text = "Thử 'Khoanh tay' hoặc bấm Debug (F9)"
         end
     end
-    if not lastValidFEN then
-        bestMoveLabel.Text = "Đang dò bàn cờ..."
-        bestMoveLabel.TextColor3 = Color3.fromRGB(255,210,120)
-        detailLabel.Text = reason or "Chưa tìm thấy FEN hợp lệ trong game"
-        statsLabel.Text = "Bấm Debug (F9) hoặc dán FEN thủ công"
-    end
-    return false
 end
 
 local function startAutoLoop()
@@ -2360,10 +3337,10 @@ local function startAutoLoop()
             if hintEnabled and autoDetectEnabled then
                 local ok, err = pcall(runAutoDetectOnce, false)
                 if not ok then
-                    warn("[ngphu hub v7] Lỗi auto-loop:", err)
+                    warn("[ngphu hub v8] Lỗi auto-loop:", err)
                 end
             end
-            task.wait(0.7)
+            task.wait(0.75)
         end
     end)
 end
@@ -2379,16 +3356,18 @@ local function setHintEnabled(enabled)
         lastFenProcessed = nil
         lastValidFEN = nil
         lastOCRSignature = nil
+        GuiBoard.cachedInfo = nil
         if autoDetectEnabled then
             runAutoDetectOnce(true)
             startAutoLoop()
         else
-            doHintFromFEN(fenBox.Text, "Thủ công", true, true)
+            doHintFromFEN(fenBox.Text, "Thủ công", true, true, activeHighlightCtx)
         end
     else
         toggleHintBtn.Text="Gợi ý: TẮT"
         toggleHintBtn.BackgroundColor3=Color3.fromRGB(64,69,86)
         cancelSearch()
+        hideBoardOutline()
         clearHintDisplay("Đã tắt")
     end
 end
@@ -2403,7 +3382,7 @@ autoDetectBtn.MouseButton1Click:Connect(function()
         lastFenProcessed = nil
         lastOCRSignature = nil
         GameFEN.cachedInst = nil
-        GuiBoard.cachedBoard = nil
+        GuiBoard.cachedInfo = nil
         if hintEnabled then
             runAutoDetectOnce(true)
             startAutoLoop()
@@ -2411,7 +3390,13 @@ autoDetectBtn.MouseButton1Click:Connect(function()
     else
         autoDetectBtn.Text = "Tự động đọc bàn: TẮT"
         autoDetectBtn.BackgroundColor3 = Color3.fromRGB(64,69,86)
+        hideBoardOutline()
+        clearMoveHighlight()
     end
+end)
+
+autoRegionBtn.MouseButton1Click:Connect(function()
+    runAutoRegionAction()
 end)
 
 calibrateBtn.MouseButton1Click:Connect(function()
@@ -2419,15 +3404,18 @@ calibrateBtn.MouseButton1Click:Connect(function()
 end)
 
 analyzeBtn.MouseButton1Click:Connect(function()
-    doHintFromFEN(fenBox.Text, "Thủ công", true, true)
+    doHintFromFEN(fenBox.Text, "Thủ công", true, true, activeHighlightCtx)
 end)
 
 debugBtn.MouseButton1Click:Connect(function()
     local found = debugScanGame()
+    local info = GuiBoard.cachedInfo
     if found > 0 then
         detailLabel.Text = "Tìm thấy " .. tostring(found) .. " FEN hợp lệ (xem F9)"
+    elseif info then
+        detailLabel.Text = "Thấy bàn 64 ô (" .. tostring(info.layoutKind) .. ") — xem F9"
     else
-        detailLabel.Text = "Không có FEN String/Attr (xem F9)"
+        detailLabel.Text = "Chưa thấy FEN/bàn 64 ô (xem F9)"
     end
 end)
 
@@ -2447,16 +3435,18 @@ end)
 screenGui.Destroying:Connect(function()
     autoLoopRunning = false
     cancelSearch()
+    hideBoardOutline()
+    clearMoveHighlight()
 end)
 
-print("=== [ngphu hub v7] ĐÃ TẢI ===")
+print("=== [ngphu hub v8] ĐÃ TẢI ===")
 print("1. Bấm ♟ / phím M để mở menu")
-print("2. Bật 'Gợi ý: BẬT' + 'Tự động đọc bàn: BẬT' (ưu tiên: Game FEN -> GUI 64 ô -> OCR)")
-print("3. Đã chặn hoàn toàn chuỗi rác gây lỗi 'FEN phải 8 hàng'")
-print("4. Bấm 'Quét FEN trong game (debug)' để xem chi tiết trên F9")
+print("2. Bấm 'Tự khoanh vùng' hoặc bật 'Gợi ý: BẬT' để tự động tìm bàn cờ 64 ô")
+print("3. Đã thêm chặn nhiễu ký tự rác & verifyMove() trước khi hiện nước đi")
+print("4. Bấm 'Quét FEN trong game (debug)' để xem chi tiết cấu trúc bàn cờ trên F9")
 
 end)
 
 if not okRun then
-    warn("[ngphu hub v7] LỖI KHỞI CHẠY:", errRun)
+    warn("[ngphu hub v8] LỖI KHỞI CHẠY:", errRun)
 end
