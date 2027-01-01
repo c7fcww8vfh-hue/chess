@@ -1,5 +1,5 @@
 --[[
-    ngphu hub - Chess Hint v10 (Chỉ khoanh tay + Căn chuẩn iPhone 12 Pro Max)
+    ngphu hub - Chess Hint v11 (Chỉ khoanh tay + Căn chuẩn iPhone 12 Pro Max)
     - Đã xoá tự động khoanh vùng — chỉ dùng Khoanh tay (chạm 2 góc hoặc kéo thả kèm lưới 8x8)
     - Chuẩn hoá hệ tọa độ theo ScreenGui thực tế (hết lệch tỉ lệ / tai thỏ / TopBar inset)
     - Căn chỉnh giao diện gọn gàng, vùng an toàn & tự co giãn cho iPhone 12 Pro Max (926x428 / 428x926)
