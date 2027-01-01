@@ -1,12 +1,14 @@
 --[[
-    ngphu hub - Chess Hint v2 (Auto Detect cho Delta)
-    - Tự đọc bàn cờ từ màn hình → FEN → gợi ý liên tục
-    - Vẫn giữ chế độ nhập FEN thủ công để dự phòng
-    - Chạy trực tiếp trong Delta Executor
+    ngphu hub - Chess Hint v3
+    - Nút tròn nổi, kéo được, menu nhỏ gọn
+    - Sửa lỗi không mở menu
+    - Hint liên tục khi thế cờ thay đổi
 ]]
 
+local okRun, errRun = pcall(function()
+
 -- ============================================================
--- PHẦN 1: ENGINE (giữ nguyên từ bản cũ)
+-- PHẦN 1: ENGINE
 -- ============================================================
 local ChessHintEngine = (function()
     local E = {}
@@ -117,8 +119,6 @@ local ChessHintEngine = (function()
         if ts=="w" then turn=1 elseif ts=="b" then turn=-1 else return nil,"Lượt đi sai" end
         local castling = 0
         local cs = parts[3] or "-"
-        if cs~="-"{ then
-        end
         if cs~="-" then
             for j=1,#cs do
                 local ch=cs:sub(j,j)
@@ -126,15 +126,14 @@ local ChessHintEngine = (function()
                 elseif ch=="Q" then castling=hasFlag(castling,CASTLE_WQ) and castling or (castling+CASTLE_WQ)
                 elseif ch=="k" then castling=hasFlag(castling,CASTLE_BK) and castling or (castling+CASTLE_BK)
                 elseif ch=="q" then castling=hasFlag(castling,CASTLE_BQ) and castling or (castling+CASTLE_BQ)
-                else return nil,"Nhập thành sai: "..ch end
+                end
             end
         end
         local ep = 0
         local eps = parts[4] or "-"
         if eps~="-" then
             local parsed = parseSqName(eps)
-            if not parsed then return nil,"EP sai: "..eps end
-            ep = parsed
+            if parsed then ep = parsed end
         end
         return {
             board=board, turn=turn, castling=castling, ep=ep,
@@ -528,22 +527,22 @@ local ChessHintEngine = (function()
 end)()
 
 -- ============================================================
--- PHẦN 2: OCR ĐỌC BÀN CỜ TỪ MÀN HÌNH
+-- PHẦN 2: SETUP + UI
 -- ============================================================
 local Players = game:GetService("Players")
 local UserInputService = game:GetService("UserInputService")
 local CoreGui = game:GetService("CoreGui")
-local Workspace = game:GetService("Workspace")
 local localPlayer = Players.LocalPlayer
 
 local GUI_NAME = "NgphuHubChessHintGui"
 local DEFAULT_FEN = "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1"
 local PROMO_NAMES_VI = {q="Hậu", r="Xe", b="Tượng", n="Mã"}
 
+-- Xóa GUI cũ (cả CoreGui và PlayerGui)
 for _, parent in ipairs({CoreGui, localPlayer:FindFirstChild("PlayerGui")}) do
     if parent then
         local old = parent:FindFirstChild(GUI_NAME)
-        if old then old:Destroy() end
+        if old then pcall(function() old:Destroy() end) end
     end
 end
 
@@ -555,7 +554,7 @@ local function create(cls,props,parent)
 end
 
 local guiParent = CoreGui
-local okCore = pcall(function() return CoreGui:GetFullName() end)
+local okCore = pcall(function() local _ = CoreGui:GetChildren() return true end)
 if not okCore then guiParent = localPlayer:WaitForChild("PlayerGui") end
 
 local screenGui = create("ScreenGui",{
@@ -563,176 +562,25 @@ local screenGui = create("ScreenGui",{
     ZIndexBehavior=Enum.ZIndexBehavior.Sibling,
 }, guiParent)
 
--- Biến trạng thái OCR
-local OCR = {
-    enabled = true,
-    boardRect = nil,      -- {x,y,w,h} trên màn hình (pixel)
-    lastFEN = nil,
-    lastMove = nil,
-    detectedTurn = "w",
-    lastChangeTime = 0,
-    boardColorLight = Color3.fromRGB(240,217,181),
-    boardColorDark = Color3.fromRGB(181,136,99),
-}
-
--- Chế độ đọc bàn cờ: dùng ViewportPointToRay + Color3 của pixel
--- Delta cung cấp hàm `getfenv`, `Drawing`, `workspace.CurrentCamera:WorldToViewportPoint`
--- Để đơn giản và ổn định, ta đọc bằng cách chụp màn hình (getPixels) nếu có,
--- còn không thì dùng bộ đọc boardRect người dùng chọn.
-
-local function getScreenPixel(x, y)
-    -- Thử các API chụp màn hình phổ biến của executor
-    if getpixelcolor then
-        local ok, c = pcall(getpixelcolor, x, y)
-        if ok and typeof(c) == "Color3" then return c end
-    end
-    if getPixelColor then
-        local ok, c = pcall(getPixelColor, x, y)
-        if ok and typeof(c) == "Color3" then return c end
-    end
-    return nil
-end
-
--- Đọc bàn cờ bằng cách quét các ô trên màn hình theo boardRect
--- Phân biệt quân trắng/đen theo độ sáng pixel giữa ô và viền
-local function sampleCell(centerX, centerY, size)
-    -- Lấy 5 điểm: tâm + 4 góc trong ô để phân biệt quân (sẫm/sáng so với nền ô)
-    local samples = {
-        {centerX, centerY},
-        {centerX - size*0.28, centerY - size*0.28},
-        {centerX + size*0.28, centerY - size*0.28},
-        {centerX - size*0.28, centerY + size*0.28},
-        {centerX + size*0.28, centerY + size*0.28},
-    }
-    local dark, light = 0, 0
-    for _, p in ipairs(samples) do
-        local c = getScreenPixel(p[1], p[2])
-        if c then
-            local lum = 0.299*c.R + 0.587*c.G + 0.114*c.B
-            if lum < 0.35 then dark = dark + 1
-            elseif lum > 0.75 then light = light + 1 end
-        end
-    end
-    return dark, light
-end
-
--- Phân loại quân cờ dựa vào mẫu tâm (đen/sáng)
-local function classifyCell(centerX, centerY, size, isLightSquare)
-    local dark, light = sampleCell(centerX, centerY, size)
-    local total = dark + light
-    if total == 0 then return 0 end
-    -- Ô trống: đa số pixel giống màu nền ô (không sẫm đen, không trắng tinh)
-    if dark >= 3 then return -1 end  -- quân đen
-    if light >= 3 then return 1 end  -- quân trắng
-    -- fallback: xét tâm
-    local c = getScreenPixel(centerX, centerY)
-    if not c then return 0 end
-    local lum = 0.299*c.R + 0.587*c.G + 0.114*c.B
-    if isLightSquare then
-        if lum < 0.45 then return -1 end
-        if lum > 0.85 then return 1 end
-    else
-        if lum < 0.30 then return -1 end
-        if lum > 0.70 then return 1 end
-    end
-    return 0
-end
-
--- Xác định loại quân (P/N/B/R/Q/K) bằng đặc trưng độ rộng/kích thước quân
--- Đây là heuristic đơn giản; với game cụ thể, cần hiệu chỉnh thêm.
-local function detectPieceType(centerX, centerY, size, isWhite)
-    -- Đếm số pixel sẫm/sáng trong vùng bao quanh tâm
-    local cx, cy = centerX, centerY
-    local step = math.max(2, math.floor(size / 12))
-    local dark, light = 0, 0
-    for dx = -size*0.35, size*0.35, step do
-        for dy = -size*0.35, size*0.35, step do
-            local c = getScreenPixel(cx + dx, cy + dy)
-            if c then
-                local lum = 0.299*c.R + 0.587*c.G + 0.114*c.B
-                if lum < 0.35 then dark = dark + 1
-                elseif lum > 0.75 then light = light + 1 end
-            end
-        end
-    end
-    local count = isWhite and light or dark
-    -- Ước lượng theo diện tích chiếm chỗ
-    local areaRatio = count / math.max(1, (size*0.7/step)^2)
-    if areaRatio < 0.15 then return 1      -- Tốt (nhỏ)
-    elseif areaRatio < 0.28 then return 2  -- Mã/Tượng
-    elseif areaRatio < 0.45 then return 4  -- Xe
-    elseif areaRatio < 0.60 then return 5  -- Hậu
-    else return 6 end                       -- Vua
-end
-
--- Đọc toàn bộ bàn cờ từ boardRect thành FEN (chỉ phần thế cờ, lượt đi lấy từ UI)
-local function readBoardToFEN()
-    if not OCR.boardRect or not OCR.enabled then return nil end
-    if not getpixelcolor and not getPixelColor then return nil end
-
-    local br = OCR.boardRect
-    local cellW = br.w / 8
-    local cellH = br.h / 8
-    local ranks = {}
-    local whiteKingSq, blackKingSq = nil, nil
-
-    for rankIdx = 1, 8 do
-        local row = {}
-        local emptyCount = 0
-        for fileIdx = 1, 8 do
-            local cx = br.x + (fileIdx - 0.5) * cellW
-            local cy = br.y + (rankIdx - 0.5) * cellH
-            -- rankIdx=1 là hàng 8 (trên cùng), rankIdx=8 là hàng 1
-            local isLight = ((fileIdx + rankIdx) % 2 == 0)
-            local color = classifyCell(cx, cy, math.min(cellW, cellH), isLight)
-            if color == 0 then
-                emptyCount = emptyCount + 1
-            else
-                if emptyCount > 0 then row[#row+1] = tostring(emptyCount) emptyCount = 0 end
-                local ptype = detectPieceType(cx, cy, math.min(cellW, cellH), color == 1)
-                local char
-                if color == 1 then
-                    char = ({[1]="P",[2]="N",[3]="B",[4]="R",[5]="Q",[6]="K"})[ptype]
-                    if ptype == 6 then whiteKingSq = {fileIdx, rankIdx} end
-                else
-                    char = ({[1]="p",[2]="n",[3]="b",[4]="r",[5]="q",[6]="k"})[ptype]
-                    if ptype == 6 then blackKingSq = {fileIdx, rankIdx} end
-                end
-                row[#row+1] = char or "P"
-            end
-        end
-        if emptyCount > 0 then row[#row+1] = tostring(emptyCount) end
-        ranks[#ranks+1] = table.concat(row)
-    end
-
-    -- Xác định lượt đi: mặc định "w" (có thể cải tiến bằng cách đọc chữ "Lượt đi của bạn")
-    local turn = OCR.detectedTurn or "w"
-    return table.concat(ranks, "/") .. " " .. turn .. " - - 0 1"
-end
-
--- ============================================================
--- PHẦN 3: UI
--- ============================================================
-local menuOpen = false
-local hintEnabled = false
-local autoDetectEnabled = true
-local searchToken = 0
-local selectedDepth = 3
-
+-- ---------- NÚT TRÒN NỔI (KÉO ĐƯỢC) ----------
 local openBtn = create("TextButton",{
-    Name="NutMoMenu", Size=UDim2.new(0,148,0,38),
-    Position=UDim2.new(0,16,0.5,-19),
+    Name="NutMoMenu",
+    Size=UDim2.new(0,50,0,50),
+    Position=UDim2.new(0, 16, 0.35, 0),
     BackgroundColor3=Color3.fromRGB(24,27,36),
     TextColor3=Color3.fromRGB(242,245,252),
-    Font=Enum.Font.GothamBold, TextSize=14, Text="ngphu hub (M)",
+    Font=Enum.Font.GothamBold, TextSize=13,
+    Text="♟",
     AutoButtonColor=true,
 }, screenGui)
-create("UICorner",{CornerRadius=UDim.new(0,10)},openBtn)
-create("UIStroke",{Color=Color3.fromRGB(82,130,235),Thickness=1.4},openBtn)
+create("UICorner",{CornerRadius=UDim.new(1,0)},openBtn)
+create("UIStroke",{Color=Color3.fromRGB(82,130,235),Thickness=1.5},openBtn)
 
+-- ---------- KHUNG MENU NHỎ GỌN ----------
 local panel = create("Frame",{
-    Name="KhungMenuNgphuHub", Size=UDim2.new(0,330,0,380),
-    Position=UDim2.new(0,16,0.5,-190),
+    Name="KhungMenuNgphuHub",
+    Size=UDim2.new(0,236,0,286),
+    Position=UDim2.new(0.5, -118, 0.5, -143),
     BackgroundColor3=Color3.fromRGB(20,22,30),
     Visible=false, Active=true,
 }, screenGui)
@@ -740,82 +588,78 @@ create("UICorner",{CornerRadius=UDim.new(0,12)},panel)
 create("UIStroke",{Color=Color3.fromRGB(72,82,110),Thickness=1.2},panel)
 
 local header = create("Frame",{
-    Name="ThanhTieuDe", Size=UDim2.new(1,0,0,48),
+    Name="ThanhTieuDe", Size=UDim2.new(1,0,0,34),
     BackgroundColor3=Color3.fromRGB(29,33,45),
     BorderSizePixel=0, Active=true,
 }, panel)
 create("UICorner",{CornerRadius=UDim.new(0,12)},header)
 create("Frame",{
-    Size=UDim2.new(1,0,0,12), Position=UDim2.new(0,0,1,-12),
+    Size=UDim2.new(1,0,0,10), Position=UDim2.new(0,0,1,-10),
     BackgroundColor3=Color3.fromRGB(29,33,45), BorderSizePixel=0,
 }, header)
 create("TextLabel",{
-    Size=UDim2.new(1,-60,0,24), Position=UDim2.new(0,14,0,5),
+    Size=UDim2.new(1,-70,1,0), Position=UDim2.new(0,10,0,0),
     BackgroundTransparency=1, Text="ngphu hub",
     TextColor3=Color3.fromRGB(245,247,255),
     TextXAlignment=Enum.TextXAlignment.Left,
-    Font=Enum.Font.GothamBold, TextSize=17,
-}, header)
-create("TextLabel",{
-    Size=UDim2.new(1,-60,0,16), Position=UDim2.new(0,14,0,27),
-    BackgroundTransparency=1, Text="Gợi ý nước đi cờ vua (Tự động)",
-    TextColor3=Color3.fromRGB(145,175,240),
-    TextXAlignment=Enum.TextXAlignment.Left,
-    Font=Enum.Font.GothamSemibold, TextSize=11,
+    Font=Enum.Font.GothamBold, TextSize=14,
 }, header)
 
 local closeBtn = create("TextButton",{
-    Name="NutDong", Size=UDim2.new(0,30,0,30),
-    Position=UDim2.new(1,-40,0.5,-15),
+    Name="NutDong", Size=UDim2.new(0,22,0,22),
+    Position=UDim2.new(1,-28,0.5,-11),
     BackgroundColor3=Color3.fromRGB(48,53,70),
     TextColor3=Color3.fromRGB(235,238,246),
-    Font=Enum.Font.GothamBold, TextSize=14, Text="X",
+    Font=Enum.Font.GothamBold, TextSize=12, Text="−",
 }, header)
-create("UICorner",{CornerRadius=UDim.new(0,7)},closeBtn)
+create("UICorner",{CornerRadius=UDim.new(0,6)},closeBtn)
 
+-- Bật/tắt hint
 local toggleHintBtn = create("TextButton",{
-    Name="NutBatTatGoiY", Size=UDim2.new(1,-28,0,36),
-    Position=UDim2.new(0,14,0,58),
+    Name="NutBatTatGoiY", Size=UDim2.new(1,-16,0,30),
+    Position=UDim2.new(0,8,0,42),
     BackgroundColor3=Color3.fromRGB(64,69,86),
     TextColor3=Color3.fromRGB(255,255,255),
-    Font=Enum.Font.GothamBold, TextSize=14,
-    Text="Gợi ý nước đi: TẮT",
+    Font=Enum.Font.GothamBold, TextSize=12,
+    Text="Gợi ý: TẮT",
 }, panel)
-create("UICorner",{CornerRadius=UDim.new(0,8)},toggleHintBtn)
+create("UICorner",{CornerRadius=UDim.new(0,7)},toggleHintBtn)
 
--- Nút bật chế độ tự động đọc bàn cờ
+-- Tự động đọc bàn cờ
 local autoDetectBtn = create("TextButton",{
-    Name="NutTuDong", Size=UDim2.new(1,-28,0,30),
-    Position=UDim2.new(0,14,0,100),
+    Name="NutTuDong", Size=UDim2.new(1,-16,0,24),
+    Position=UDim2.new(0,8,0,76),
     BackgroundColor3=Color3.fromRGB(42,152,94),
     TextColor3=Color3.fromRGB(255,255,255),
-    Font=Enum.Font.GothamSemibold, TextSize=12,
-    Text="Chế độ tự động đọc bàn cờ: BẬT",
+    Font=Enum.Font.GothamSemibold, TextSize=11,
+    Text="Tự động đọc bàn: BẬT",
 }, panel)
 create("UICorner",{CornerRadius=UDim.new(0,6)},autoDetectBtn)
 
+-- Chọn depth
 create("TextLabel",{
-    Size=UDim2.new(1,-28,0,18), Position=UDim2.new(0,14,0,136),
-    BackgroundTransparency=1, Text="Mức độ phân tích:",
+    Size=UDim2.new(1,-16,0,14), Position=UDim2.new(0,8,0,104),
+    BackgroundTransparency=1, Text="Độ sâu:",
     TextColor3=Color3.fromRGB(188,195,215),
     TextXAlignment=Enum.TextXAlignment.Left,
-    Font=Enum.Font.GothamSemibold, TextSize=12,
+    Font=Enum.Font.GothamSemibold, TextSize=10,
 }, panel)
 
 local depthFrame = create("Frame",{
-    Size=UDim2.new(1,-28,0,30), Position=UDim2.new(0,14,0,156),
+    Size=UDim2.new(1,-16,0,24), Position=UDim2.new(0,8,0,120),
     BackgroundTransparency=1,
 }, panel)
 create("UIListLayout",{
     FillDirection=Enum.FillDirection.Horizontal,
-    Padding=UDim.new(0,6),
+    Padding=UDim.new(0,4),
 }, depthFrame)
 
+local selectedDepth = 3
 local depthButtons = {}
 local depthOptions = {
-    {depth=2, label="Nhanh (2)"},
-    {depth=3, label="Cân bằng (3)"},
-    {depth=4, label="Sâu (4)"},
+    {depth=2, label="2"},
+    {depth=3, label="3"},
+    {depth=4, label="4"},
 }
 local function refreshDepthButtons()
     for d,btn in pairs(depthButtons) do
@@ -829,87 +673,261 @@ local function refreshDepthButtons()
     end
 end
 
-create("TextLabel",{
-    Size=UDim2.new(1,-104,0,18), Position=UDim2.new(0,14,0,196),
-    BackgroundTransparency=1, Text="Thế cờ (mã FEN thủ công):",
-    TextColor3=Color3.fromRGB(188,195,215),
-    TextXAlignment=Enum.TextXAlignment.Left,
-    Font=Enum.Font.GothamSemibold, TextSize=12,
-}, panel)
-
-local resetFenBtn = create("TextButton",{
-    Name="NutDatLaiFEN", Size=UDim2.new(0,72,0,20),
-    Position=UDim2.new(1,-86,0,194),
-    BackgroundColor3=Color3.fromRGB(40,45,60),
-    TextColor3=Color3.fromRGB(205,214,235),
-    Font=Enum.Font.GothamSemibold, TextSize=11, Text="Mặc định",
-}, panel)
-create("UICorner",{CornerRadius=UDim.new(0,5)},resetFenBtn)
-
+-- Ô nhập FEN
 local fenBox = create("TextBox",{
-    Name="ONhapFEN", Size=UDim2.new(1,-122,0,32),
-    Position=UDim2.new(0,14,0,218),
+    Name="ONhapFEN", Size=UDim2.new(1,-16,0,26),
+    Position=UDim2.new(0,8,0,150),
     BackgroundColor3=Color3.fromRGB(13,15,21),
     TextColor3=Color3.fromRGB(232,236,246),
-    PlaceholderText="Dán mã FEN...",
+    PlaceholderText="Dán FEN thủ công...",
     PlaceholderColor3=Color3.fromRGB(122,130,150),
     Text=DEFAULT_FEN, ClearTextOnFocus=false,
-    Font=Enum.Font.Code, TextSize=11,
+    Font=Enum.Font.Code, TextSize=10,
     TextTruncate=Enum.TextTruncate.AtEnd,
     TextXAlignment=Enum.TextXAlignment.Left,
 }, panel)
-create("UICorner",{CornerRadius=UDim.new(0,6)},fenBox)
-create("UIPadding",{PaddingLeft=UDim.new(0,8),PaddingRight=UDim.new(0,8)},fenBox)
+create("UICorner",{CornerRadius=UDim.new(0,5)},fenBox)
+create("UIPadding",{PaddingLeft=UDim.new(0,6),PaddingRight=UDim.new(0,6)},fenBox)
 create("UIStroke",{Color=Color3.fromRGB(58,65,86),Thickness=1},fenBox)
 
 local analyzeBtn = create("TextButton",{
-    Name="NutPhanTich", Size=UDim2.new(0,88,0,32),
-    Position=UDim2.new(1,-102,0,218),
+    Name="NutPhanTich", Size=UDim2.new(1,-16,0,26),
+    Position=UDim2.new(0,8,0,180),
     BackgroundColor3=Color3.fromRGB(44,150,98),
     TextColor3=Color3.fromRGB(255,255,255),
-    Font=Enum.Font.GothamBold, TextSize=13, Text="Phân tích",
+    Font=Enum.Font.GothamBold, TextSize=11, Text="Phân tích FEN",
 }, panel)
 create("UICorner",{CornerRadius=UDim.new(0,6)},analyzeBtn)
 
+-- Khung kết quả
 local resultBox = create("Frame",{
-    Name="KhungKetQua", Size=UDim2.new(1,-28,0,86),
-    Position=UDim2.new(0,14,0,260),
+    Name="KhungKetQua", Size=UDim2.new(1,-16,0,66),
+    Position=UDim2.new(0,8,0,212),
     BackgroundColor3=Color3.fromRGB(29,33,45),
 }, panel)
-create("UICorner",{CornerRadius=UDim.new(0,8)},resultBox)
+create("UICorner",{CornerRadius=UDim.new(0,7)},resultBox)
 
 local bestMoveLabel = create("TextLabel",{
-    Size=UDim2.new(1,-16,0,28), Position=UDim2.new(0,8,0,6),
+    Size=UDim2.new(1,-10,0,24), Position=UDim2.new(0,6,0,4),
     BackgroundTransparency=1, Text="Gợi ý: —",
     TextColor3=Color3.fromRGB(140,232,178),
     TextXAlignment=Enum.TextXAlignment.Left,
-    Font=Enum.Font.GothamBold, TextSize=17,
+    Font=Enum.Font.GothamBold, TextSize=14,
 }, resultBox)
 
 local detailLabel = create("TextLabel",{
-    Size=UDim2.new(1,-16,0,20), Position=UDim2.new(0,8,0,34),
-    BackgroundTransparency=1, Text="Bật gợi ý rồi bấm Phân tích.",
+    Size=UDim2.new(1,-10,0,16), Position=UDim2.new(0,6,0,28),
+    BackgroundTransparency=1, Text="Bật gợi ý để bắt đầu",
     TextColor3=Color3.fromRGB(205,212,230),
     TextXAlignment=Enum.TextXAlignment.Left,
-    Font=Enum.Font.Gotham, TextSize=12,
+    Font=Enum.Font.Gotham, TextSize=10,
 }, resultBox)
 
 local statsLabel = create("TextLabel",{
-    Size=UDim2.new(1,-16,0,18), Position=UDim2.new(0,8,0,58),
-    BackgroundTransparency=1, Text="Phím tắt: M để mở/ẩn menu",
+    Size=UDim2.new(1,-10,0,14), Position=UDim2.new(0,6,0,46),
+    BackgroundTransparency=1, Text="",
     TextColor3=Color3.fromRGB(148,158,182),
     TextXAlignment=Enum.TextXAlignment.Left,
-    Font=Enum.Font.Gotham, TextSize=11,
+    Font=Enum.Font.Gotham, TextSize=9,
 }, resultBox)
 
+-- Khởi tạo nút depth
+for _,opt in ipairs(depthOptions) do
+    local btn = create("TextButton",{
+        Size=UDim2.new(1/3,-3,1,0),
+        BackgroundColor3=Color3.fromRGB(38,42,56),
+        TextColor3=Color3.fromRGB(200,206,224),
+        Font=Enum.Font.GothamBold, TextSize=11,
+        Text=opt.label,
+    }, depthFrame)
+    create("UICorner",{CornerRadius=UDim.new(0,5)},btn)
+    depthButtons[opt.depth]=btn
+    btn.MouseButton1Click:Connect(function()
+        selectedDepth = opt.depth
+        refreshDepthButtons()
+    end)
+end
+refreshDepthButtons()
+
 -- ============================================================
--- PHẦN 4: LOGIC TỰ ĐỘNG ĐỌC + HINT LIÊN TỤC
+-- PHẦN 3: KÉO DI CHUYỂN (CHUỘT + CẢM ỨNG)
 -- ============================================================
+local function makeDraggable(frame, dragHandle, onTap)
+    local dragging, dragStart, startPos, moved = false, nil, nil, false
+    dragHandle.InputBegan:Connect(function(input)
+        if input.UserInputType==Enum.UserInputType.MouseButton1 or input.UserInputType==Enum.UserInputType.Touch then
+            dragging = true
+            moved = false
+            dragStart = input.Position
+            startPos = frame.Position
+        end
+    end)
+    UserInputService.InputChanged:Connect(function(input)
+        if not dragging then return end
+        if input.UserInputType==Enum.UserInputType.MouseMovement or input.UserInputType==Enum.UserInputType.Touch then
+            local d = input.Position - dragStart
+            if math.abs(d.X) > 3 or math.abs(d.Y) > 3 then moved = true end
+            local newX = startPos.X.Offset + d.X
+            local newY = startPos.Y.Offset + d.Y
+            -- Kẹp trong màn hình
+            local vp = workspace.CurrentCamera.ViewportSize
+            local size = frame.AbsoluteSize
+            newX = math.max(0, math.min(vp.X - size.X, newX))
+            newY = math.max(0, math.min(vp.Y - size.Y, newY))
+            frame.Position = UDim2.new(0, newX, 0, newY)
+        end
+    end)
+    UserInputService.InputEnded:Connect(function(input)
+        if input.UserInputType==Enum.UserInputType.MouseButton1 or input.UserInputType==Enum.UserInputType.Touch then
+            if dragging and not moved and onTap then onTap() end
+            dragging = false
+        end
+    end)
+    frame.InputBegan:Connect(function(input)
+        if input.UserInputType==Enum.UserInputType.MouseButton1 or input.UserInputType==Enum.UserInputType.Touch then
+            if onTap and frame ~= dragHandle then
+                -- frame bấm trực tiếp (không kéo)
+                local t0 = os.clock()
+                local moved2 = false
+                local conn
+                conn = UserInputService.InputEnded:Connect(function(inp)
+                    if inp.UserInputType==Enum.UserInputType.MouseButton1 or inp.UserInputType==Enum.UserInputType.Touch then
+                        if (os.clock()-t0) < 0.3 then onTap() end
+                        if conn then conn:Disconnect() end
+                    end
+                end)
+            end
+        end
+    end)
+end
+
+-- Kéo panel bằng thanh tiêu đề
+makeDraggable(panel, header, nil)
+-- Nút tròn: kéo để di chuyển, tap để mở menu
+makeDraggable(openBtn, openBtn, function()
+    panel.Visible = true
+    openBtn.Visible = false
+end)
+
+-- Nút đóng (thu về nút tròn)
+closeBtn.MouseButton1Click:Connect(function()
+    panel.Visible = false
+    openBtn.Visible = true
+end)
+
+-- ============================================================
+-- PHẦN 4: OCR ĐỌC BÀN CỜ TỪ MÀN HÌNH
+-- ============================================================
+local OCR = {
+    enabled = true,
+    boardRect = nil,
+    lastFEN = nil,
+}
+
+local function getScreenPixel(x, y)
+    if getpixelcolor then
+        local ok, c = pcall(getpixelcolor, x, y)
+        if ok and typeof(c) == "Color3" then return c end
+    end
+    if getPixelColor then
+        local ok, c = pcall(getPixelColor, x, y)
+        if ok and typeof(c) == "Color3" then return c end
+    end
+    return nil
+end
+
+local function classifyCell(cx, cy, size, isLightSquare)
+    local pts = {
+        {cx, cy},
+        {cx-size*0.28, cy-size*0.28},
+        {cx+size*0.28, cy-size*0.28},
+        {cx-size*0.28, cy+size*0.28},
+        {cx+size*0.28, cy+size*0.28},
+    }
+    local dark, light = 0, 0
+    for _,p in ipairs(pts) do
+        local c = getScreenPixel(p[1], p[2])
+        if c then
+            local lum = 0.299*c.R + 0.587*c.G + 0.114*c.B
+            if lum < 0.35 then dark = dark + 1
+            elseif lum > 0.80 then light = light + 1 end
+        end
+    end
+    if dark >= 3 then return -1 end
+    if light >= 3 then return 1 end
+    return 0
+end
+
+local function detectPieceType(cx, cy, size, isWhite)
+    local step = math.max(2, math.floor(size/12))
+    local dark, light = 0, 0
+    for dx = -size*0.35, size*0.35, step do
+        for dy = -size*0.35, size*0.35, step do
+            local c = getScreenPixel(cx+dx, cy+dy)
+            if c then
+                local lum = 0.299*c.R + 0.587*c.G + 0.114*c.B
+                if lum < 0.35 then dark = dark + 1
+                elseif lum > 0.80 then light = light + 1 end
+            end
+        end
+    end
+    local count = isWhite and light or dark
+    local total = math.max(1, ((size*0.7/step)^2))
+    local ratio = count/total
+    if ratio < 0.15 then return 1
+    elseif ratio < 0.28 then return 2
+    elseif ratio < 0.45 then return 4
+    elseif ratio < 0.60 then return 5
+    else return 6 end
+end
+
+local function readBoardToFEN()
+    if not OCR.boardRect or not OCR.enabled then return nil end
+    if not getpixelcolor and not getPixelColor then return nil end
+    local br = OCR.boardRect
+    local cellW = br.w/8
+    local cellH = br.h/8
+    local ranks = {}
+    for rankIdx=1,8 do
+        local row = {}
+        local empty = 0
+        for fileIdx=1,8 do
+            local cx = br.x + (fileIdx-0.5)*cellW
+            local cy = br.y + (rankIdx-0.5)*cellH
+            local isLight = ((fileIdx+rankIdx)%2==0)
+            local color = classifyCell(cx, cy, math.min(cellW,cellH), isLight)
+            if color==0 then
+                empty = empty + 1
+            else
+                if empty>0 then row[#row+1]=tostring(empty) empty=0 end
+                local ptype = detectPieceType(cx, cy, math.min(cellW,cellH), color==1)
+                local ch
+                if color==1 then
+                    ch = ({[1]="P",[2]="N",[3]="B",[4]="R",[5]="Q",[6]="K"})[ptype]
+                else
+                    ch = ({[1]="p",[2]="n",[3]="b",[4]="r",[5]="q",[6]="k"})[ptype]
+                end
+                row[#row+1]=ch or "P"
+            end
+        end
+        if empty>0 then row[#row+1]=tostring(empty) end
+        ranks[#ranks+1]=table.concat(row)
+    end
+    return table.concat(ranks,"/").." w - - 0 1"
+end
+
+-- ============================================================
+-- PHẦN 5: LOGIC HINT
+-- ============================================================
+local hintEnabled = false
+local autoDetectEnabled = true
+local searchToken = 0
+
 local function clearHintDisplay(msg)
     bestMoveLabel.Text="Gợi ý: —"
     bestMoveLabel.TextColor3=Color3.fromRGB(182,190,212)
-    detailLabel.Text=msg or "Đã tắt gợi ý."
-    statsLabel.Text="Phím tắt: M để mở/ẩn menu"
+    detailLabel.Text=msg or ""
+    statsLabel.Text=""
 end
 
 local function cancelSearch() searchToken = searchToken + 1 end
@@ -920,8 +938,8 @@ local function formatEval(res)
         return "Bị chiếu hết sau "..tostring(-res.mateIn).." nước"
     end
     local cp=(res.score or 0)/100
-    if cp>=0 then return string.format("Điểm đánh giá: +%.2f",cp) end
-    return string.format("Điểm đánh giá: %.2f",cp)
+    if cp>=0 then return string.format("Điểm: +%.2f",cp) end
+    return string.format("Điểm: %.2f",cp)
 end
 
 local function formatTurn(turn)
@@ -929,44 +947,54 @@ local function formatTurn(turn)
     return ""
 end
 
--- Tìm khung bàn cờ tự động từ camera (dùng bounding box của bàn cờ nếu là Part/Model có tên "Board")
-local function autoFindBoardRect()
-    -- Thử tìm Part/Model tên chứa "board" trong Workspace
-    local found = nil
-    for _, desc in ipairs(Workspace:GetDescendants()) do
-        if desc:IsA("BasePart") then
-            local n = string.lower(desc.Name)
-            if n:find("board") or n:find("chess") or n:find("banco") then
-                local cam = Workspace.CurrentCamera
-                if cam then
-                    local corners = {
-                        Vector3.new(desc.Position.X-desc.Size.X/2, desc.Position.Y, desc.Position.Z-desc.Size.Z/2),
-                        Vector3.new(desc.Position.X+desc.Size.X/2, desc.Position.Y, desc.Position.Z-desc.Size.Z/2),
-                        Vector3.new(desc.Position.X-desc.Size.X/2, desc.Position.Y, desc.Position.Z+desc.Size.Z/2),
-                        Vector3.new(desc.Position.X+desc.Size.X/2, desc.Position.Y, desc.Position.Z+desc.Size.Z/2),
-                    }
-                    local minX,minY,maxX,maxY = math.huge,math.huge,-math.huge,-math.huge
-                    for _,c in ipairs(corners) do
-                        local vp,inView = cam:WorldToViewportPoint(c)
-                        if inView then
-                            if vp.X<minX then minX=vp.X end
-                            if vp.Y<minY then minY=vp.Y end
-                            if vp.X>maxX then maxX=vp.X end
-                            if vp.Y>maxY then maxY=vp.Y end
-                        end
-                    end
-                    if maxX>minX and maxY>minY then
-                        found = {x=minX, y=minY, w=maxX-minX, h=maxY-minY}
-                        break
-                    end
-                end
-            end
-        end
+local function doHintFromFEN(fen)
+    local state, err = ChessHintEngine.parseFEN(fen)
+    if not state then
+        bestMoveLabel.Text = "Lỗi FEN"
+        bestMoveLabel.TextColor3 = Color3.fromRGB(255,120,120)
+        detailLabel.Text = tostring(err)
+        return
     end
-    return found
+    cancelSearch()
+    local myToken = searchToken
+    bestMoveLabel.Text = "Đang tính..."
+    bestMoveLabel.TextColor3 = Color3.fromRGB(255,222,130)
+    detailLabel.Text = formatTurn(state.turn)
+    task.spawn(function()
+        local ok, res = pcall(function()
+            return ChessHintEngine.findBestMove(state,{
+                maxDepth=selectedDepth,
+                timeBudget=(selectedDepth>=4) and 0.9 or 0.45,
+                yieldEvery=1200,
+                yieldFn=task.wait,
+                clockFn=os.clock,
+                isCancelled=function()
+                    return (not hintEnabled) or (myToken~=searchToken)
+                end,
+            })
+        end)
+        if myToken~=searchToken or not hintEnabled then return end
+        if not ok or type(res)~="table" or res.cancelled then return end
+        if res.status=="checkmate" then
+            bestMoveLabel.Text="Chiếu hết!"
+            bestMoveLabel.TextColor3=Color3.fromRGB(255,168,102)
+            detailLabel.Text=formatTurn(res.turn).." không còn nước."
+            return
+        elseif res.status=="stalemate" then
+            bestMoveLabel.Text="Hòa cờ"
+            detailLabel.Text=formatTurn(res.turn).." hết nước."
+            return
+        end
+        local ps = res.promotion and (" ("..(PROMO_NAMES_VI[res.promotion] or res.promotion)..")") or ""
+        bestMoveLabel.Text=string.format("%s → %s%s",res.from,res.to,ps)
+        bestMoveLabel.TextColor3=Color3.fromRGB(130,236,174)
+        detailLabel.Text=formatTurn(res.turn).." | "..formatEval(res)
+        statsLabel.Text=string.format("Sâu %d | %d nút | %dms",
+            res.depth or 0, res.nodes or 0, math.floor((res.elapsed or 0)*1000))
+    end)
 end
 
--- Vòng lặp tự động: đọc bàn cờ → FEN → hint
+-- Vòng lặp auto
 local autoLoopRunning = false
 local function startAutoLoop()
     if autoLoopRunning then return end
@@ -974,55 +1002,10 @@ local function startAutoLoop()
     task.spawn(function()
         while autoLoopRunning do
             if hintEnabled and autoDetectEnabled then
-                local rect = OCR.boardRect or autoFindBoardRect()
-                if rect then
-                    OCR.boardRect = rect
-                    local fen = readBoardToFEN()
-                    if fen and fen ~= OCR.lastFEN then
-                        OCR.lastFEN = fen
-                        OCR.lastChangeTime = os.clock()
-                        local state, err = ChessHintEngine.parseFEN(fen)
-                        if state then
-                            fenBox.Text = fen
-                            cancelSearch()
-                            local myToken = searchToken
-                            bestMoveLabel.Text = "Đang tính..."
-                            bestMoveLabel.TextColor3 = Color3.fromRGB(255,222,130)
-                            detailLabel.Text = formatTurn(state.turn).." | Tự động đọc"
-                            task.spawn(function()
-                                local ok,res = pcall(function()
-                                    return ChessHintEngine.findBestMove(state,{
-                                        maxDepth=selectedDepth,
-                                        timeBudget=(selectedDepth>=4) and 0.9 or 0.45,
-                                        yieldEvery=1200,
-                                        yieldFn=task.wait,
-                                        clockFn=os.clock,
-                                        isCancelled=function()
-                                            return (not hintEnabled) or (myToken~=searchToken)
-                                        end,
-                                    })
-                                end)
-                                if myToken~=searchToken or not hintEnabled then return end
-                                if not ok or type(res)~="table" or res.cancelled then return end
-                                if res.status=="checkmate" then
-                                    bestMoveLabel.Text="Chiếu hết!"
-                                    bestMoveLabel.TextColor3=Color3.fromRGB(255,168,102)
-                                    detailLabel.Text=formatTurn(res.turn).." không còn nước."
-                                    return
-                                elseif res.status=="stalemate" then
-                                    bestMoveLabel.Text="Hòa cờ"
-                                    detailLabel.Text=formatTurn(res.turn).." hết nước."
-                                    return
-                                end
-                                local ps = res.promotion and (" (phong "..(PROMO_NAMES_VI[res.promotion] or res.promotion)..")") or ""
-                                bestMoveLabel.Text=string.format("Gợi ý: %s → %s%s",res.from,res.to,ps)
-                                bestMoveLabel.TextColor3=Color3.fromRGB(130,236,174)
-                                detailLabel.Text=formatTurn(res.turn).." | "..formatEval(res)
-                                statsLabel.Text=string.format("Độ sâu %d | %d nút | %dms",
-                                    res.depth or 0, res.nodes or 0, math.floor((res.elapsed or 0)*1000))
-                            end)
-                        end
-                    end
+                local fen = OCR.boardRect and readBoardToFEN() or fenBox.Text
+                if fen and fen ~= OCR.lastFEN then
+                    OCR.lastFEN = fen
+                    doHintFromFEN(fen)
                 end
             end
             task.wait(1.0)
@@ -1030,106 +1013,63 @@ local function startAutoLoop()
     end)
 end
 
+-- ============================================================
+-- PHẦN 6: SỰ KIỆN
+-- ============================================================
 local function setHintEnabled(enabled)
     hintEnabled = enabled
     if hintEnabled then
-        toggleHintBtn.Text="Gợi ý nước đi: BẬT"
+        toggleHintBtn.Text="Gợi ý: BẬT"
         toggleHintBtn.BackgroundColor3=Color3.fromRGB(42,152,94)
+        OCR.lastFEN = nil
         if autoDetectEnabled then
             startAutoLoop()
         else
-            -- Chế độ thủ công: chỉ hint theo FEN nhập tay
-            local state = ChessHintEngine.parseFEN(fenBox.Text)
-            if state then
-                -- Gọi hint một lần
-                OCR.lastFEN = nil
-                OCR.boardRect = nil
-                startAutoLoop()
-            end
+            doHintFromFEN(fenBox.Text)
         end
     else
-        toggleHintBtn.Text="Gợi ý nước đi: TẮT"
+        toggleHintBtn.Text="Gợi ý: TẮT"
         toggleHintBtn.BackgroundColor3=Color3.fromRGB(64,69,86)
         cancelSearch()
-        clearHintDisplay("Đã tắt gợi ý.")
+        clearHintDisplay("Đã tắt")
     end
 end
 
-local function setMenuOpen(open)
-    menuOpen = open
-    panel.Visible = menuOpen
-    openBtn.Visible = not menuOpen
-end
-
--- Khởi tạo nút mức độ
-for _,opt in ipairs(depthOptions) do
-    local btn = create("TextButton",{
-        Size=UDim2.new(1/3,-4,1,0),
-        BackgroundColor3=Color3.fromRGB(38,42,56),
-        TextColor3=Color3.fromRGB(200,206,224),
-        Font=Enum.Font.GothamSemibold, TextSize=11,
-        Text=opt.label,
-    }, depthFrame)
-    create("UICorner",{CornerRadius=UDim.new(0,6)},btn)
-    depthButtons[opt.depth]=btn
-    btn.MouseButton1Click:Connect(function()
-        selectedDepth = opt.depth
-        refreshDepthButtons()
-    end)
-end
-refreshDepthButtons()
-
-openBtn.MouseButton1Click:Connect(function() setMenuOpen(true) end)
-closeBtn.MouseButton1Click:Connect(function() setMenuOpen(false) end)
 toggleHintBtn.MouseButton1Click:Connect(function() setHintEnabled(not hintEnabled) end)
+
 autoDetectBtn.MouseButton1Click:Connect(function()
     autoDetectEnabled = not autoDetectEnabled
     if autoDetectEnabled then
-        autoDetectBtn.Text = "Chế độ tự động đọc bàn cờ: BẬT"
+        autoDetectBtn.Text = "Tự động đọc bàn: BẬT"
         autoDetectBtn.BackgroundColor3 = Color3.fromRGB(42,152,94)
         OCR.lastFEN = nil
-        if hintEnabled then startAutoLoop() end
     else
-        autoDetectBtn.Text = "Chế độ tự động đọc bàn cờ: TẮT"
+        autoDetectBtn.Text = "Tự động đọc bàn: TẮT"
         autoDetectBtn.BackgroundColor3 = Color3.fromRGB(64,69,86)
-        OCR.lastFEN = nil
     end
 end)
-resetFenBtn.MouseButton1Click:Connect(function()
-    fenBox.Text = DEFAULT_FEN
+
+analyzeBtn.MouseButton1Click:Connect(function()
+    OCR.lastFEN = nil
+    doHintFromFEN(fenBox.Text)
+end)
+
+fenBox.FocusLost:Connect(function()
     OCR.lastFEN = nil
 end)
-analyzeBtn.MouseButton1Click:Connect(function()
-    if not hintEnabled then setHintEnabled(true) else
-        OCR.lastFEN = nil
-        OCR.boardRect = nil
-        if autoDetectEnabled then startAutoLoop() end
-    end
-end)
 
--- Kéo thả menu
-local dragging,dragStart,startPos = false,nil,nil
-header.InputBegan:Connect(function(input)
-    if input.UserInputType==Enum.UserInputType.MouseButton1 or input.UserInputType==Enum.UserInputType.Touch then
-        dragging=true dragStart=input.Position startPos=panel.Position
-    end
-end)
-UserInputService.InputEnded:Connect(function(input)
-    if input.UserInputType==Enum.UserInputType.MouseButton1 or input.UserInputType==Enum.UserInputType.Touch then
-        dragging=false
-    end
-end)
-UserInputService.InputChanged:Connect(function(input)
-    if not dragging then return end
-    if input.UserInputType==Enum.UserInputType.MouseMovement or input.UserInputType==Enum.UserInputType.Touch then
-        local d = input.Position - dragStart
-        panel.Position = UDim2.new(startPos.X.Scale,startPos.X.Offset+d.X,startPos.Y.Scale,startPos.Y.Offset+d.Y)
-    end
-end)
-
-UserInputService.InputBegan:Connect(function(input,gp)
+-- Phím tắt M
+UserInputService.InputBegan:Connect(function(input, gp)
     if gp then return end
-    if input.KeyCode==Enum.KeyCode.M then setMenuOpen(not menuOpen) end
+    if input.KeyCode==Enum.KeyCode.M then
+        if panel.Visible then
+            panel.Visible = false
+            openBtn.Visible = true
+        else
+            panel.Visible = true
+            openBtn.Visible = false
+        end
+    end
 end)
 
 screenGui.Destroying:Connect(function()
@@ -1137,5 +1077,10 @@ screenGui.Destroying:Connect(function()
     cancelSearch()
 end)
 
--- Tự động chạy vòng lặp khi bật hint
-startAutoLoop()
+print("[ngphu hub] Đã tải! Nhấn M hoặc bấm nút tròn ♟ để mở menu.")
+
+end) -- end pcall
+
+if not okRun then
+    warn("[ngphu hub] LỖI KHỞI CHẠY:", errRun)
+end
