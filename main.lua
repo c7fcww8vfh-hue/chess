@@ -1158,12 +1158,21 @@ create("Frame",{
     BackgroundColor3=Color3.fromRGB(29,33,45), BorderSizePixel=0, ZIndex=13,
 }, fenPopupHeader)
 create("TextLabel",{
-    Size=UDim2.new(1,-34,1,0), Position=UDim2.new(0,10,0,0),
+    Size=UDim2.new(1,-68,1,0), Position=UDim2.new(0,10,0,0),
     BackgroundTransparency=1, Text="Mã FEN vùng khoanh tay",
     TextColor3=Color3.fromRGB(242,245,255),
     TextXAlignment=Enum.TextXAlignment.Left,
     Font=Enum.Font.GothamBold, TextSize=11, ZIndex=14,
 }, fenPopupHeader)
+
+local fenLogBtn = create("TextButton",{
+    Name="NutLogFEN", Size=UDim2.new(0,30,0,20),
+    Position=UDim2.new(1,-58,0.5,-10),
+    BackgroundColor3=Color3.fromRGB(48,53,70),
+    TextColor3=Color3.fromRGB(160,206,255),
+    Font=Enum.Font.GothamBold, TextSize=9, Text="Log", ZIndex=14,
+}, fenPopupHeader)
+create("UICorner",{CornerRadius=UDim.new(0,5)},fenLogBtn)
 
 local fenPopupCloseBtn = create("TextButton",{
     Name="NutDongFEN", Size=UDim2.new(0,20,0,20),
@@ -1761,6 +1770,44 @@ local function parsePieceString(str, allowSingleChar, allowCompactTwo)
     return nil, nil, nil
 end
 
+local function getImageAssetString(inst)
+    if not inst then return "" end
+    local okImg, img = pcall(function() return inst.Image end)
+    if okImg and type(img) == "string" and img ~= "" then return img end
+    local okIC, ic = pcall(function() return inst.ImageContent end)
+    if okIC and ic ~= nil then
+        local okUri, uri = pcall(function() return ic.Uri end)
+        if okUri and type(uri) == "string" and uri ~= "" then return uri end
+        local okObj, obj = pcall(function() return ic.Object end)
+        if okObj and obj ~= nil then
+            return "obj:" .. tostring(obj)
+        end
+    end
+    return ""
+end
+
+local function stripRichTextTags(str)
+    if type(str) ~= "string" then return "" end
+    local cleaned = str:gsub("<[^>]+>", "")
+    return cleaned:match("^%s*(.-)%s*$") or ""
+end
+
+local function parseRichTextColor(str)
+    if type(str) ~= "string" or not str:find("<", 1, true) then return nil, nil, nil end
+    local hex = str:match('color%s*=%s*["\']?#(%x%x%x%x%x%x)["\']?')
+    if hex then
+        local r = tonumber(hex:sub(1, 2), 16)
+        local g = tonumber(hex:sub(3, 4), 16)
+        local b = tonumber(hex:sub(5, 6), 16)
+        if r and g and b then return r / 255, g / 255, b / 255 end
+    end
+    local rr, gg, bb = str:match('rgb%(%s*(%d+)%s*,%s*(%d+)%s*,%s*(%d+)%s*%)')
+    if rr and gg and bb then
+        return math.clamp(tonumber(rr) / 255, 0, 1), math.clamp(tonumber(gg) / 255, 0, 1), math.clamp(tonumber(bb) / 255, 0, 1)
+    end
+    return nil, nil, nil
+end
+
 local function isTextVisiblyRendered(inst)
     local ok, tr = pcall(function() return inst.TextTransparency end)
     if ok and type(tr) == "number" and tr >= 0.98 then return false end
@@ -1768,8 +1815,8 @@ local function isTextVisiblyRendered(inst)
 end
 
 local function isImageVisiblyRendered(inst)
-    local okImg, img = pcall(function() return inst.Image end)
-    if not okImg or type(img) ~= "string" or img == "" then return false end
+    local img = getImageAssetString(inst)
+    if img == "" then return false end
     local okTr, tr = pcall(function() return inst.ImageTransparency end)
     if okTr and type(tr) == "number" and tr >= 0.96 then return false end
     return true
@@ -1883,10 +1930,10 @@ local function detectPieceOnInstance(inst, opts)
     if (inst:IsA("TextLabel") or inst:IsA("TextButton")) and isTextVisiblyRendered(inst) then
         local ok, txt = pcall(function() return inst.Text end)
         if ok and type(txt) == "string" and txt ~= "" then
-            local trimmed = txt:match("^%s*(.-)%s*$")
+            local trimmed = stripRichTextTags(txt)
             local isCoordText = (#trimmed == 1) and (trimmed:match("^[1-8a-h]$") ~= nil)
             local canSingle = allowSingle and (not isCoordText or inst.Name:lower():find("piece"))
-            if trimmed ~= "b" or inst.Name:lower():find("piece") or inst.Name:lower():find("bishop") then
+            if trimmed ~= "" and (trimmed ~= "b" or inst.Name:lower():find("piece") or inst.Name:lower():find("bishop")) then
                 local p, k, bare = parsePieceString(trimmed, canSingle, allowCompact)
                 if p then return p, k end
                 if bare then
@@ -1907,8 +1954,8 @@ local function detectPieceOnInstance(inst, opts)
 
     -- 5. Image URL/path (nếu không phải asset ID số thuần)
     if (inst:IsA("ImageLabel") or inst:IsA("ImageButton")) and isImageVisiblyRendered(inst) then
-        local ok, img = pcall(function() return inst.Image end)
-        if ok and type(img) == "string" and img ~= "" and not isAnyRobloxImageUri(img) then
+        local img = getImageAssetString(inst)
+        if img ~= "" and not isAnyRobloxImageUri(img) then
             local pImg = parsePieceString(img, false, false)
             if pImg then return pImg, "image" end
         end
@@ -2369,6 +2416,8 @@ local SpriteLearner = {
     lastDebugKind = "none",
     lastDiag = "",
     lastSamples = {},
+    modeStats = {},
+    lastBestInfoDesc = nil,
 }
 
 local function resetSpriteLearner()
@@ -2407,15 +2456,49 @@ isInIgnoredContainer = function(inst)
     return false
 end
 
-local function getSpriteBaseSig(imgObj)
-    local okImg, img = pcall(function() return imgObj.Image end)
-    if not okImg or type(img) ~= "string" or img == "" then return nil end
+local function getSpriteBaseSig(imgObj, cropTag)
+    local img = getImageAssetString(imgObj)
+    if img == "" then return nil end
     local ox, oy, sx, sy = 0, 0, 0, 0
     local okRo, ro = pcall(function() return imgObj.ImageRectOffset end)
     if okRo and ro then ox, oy = math.floor(ro.X + 0.5), math.floor(ro.Y + 0.5) end
     local okRs, rs = pcall(function() return imgObj.ImageRectSize end)
     if okRs and rs then sx, sy = math.floor(rs.X + 0.5), math.floor(rs.Y + 0.5) end
-    return string.format("%s@%d,%d,%d,%d", normalizeAssetId(img), ox, oy, sx, sy)
+    local base = string.format("%s@%d,%d,%d,%d", normalizeAssetId(img), ox, oy, sx, sy)
+    if cropTag and cropTag ~= "" then
+        base = base .. cropTag
+    end
+    return base
+end
+
+-- Phát hiện spritesheet bị cắt bằng Frame cha có ClipsDescendants = true (vd ImageLabel 6x2 nằm trong ô 1x1)
+-- Trả về (cx, cy, w, h, cropTag) hoặc nil nếu không khớp
+local function getClippedImageInfo(imgObj, minW, minH, maxW, maxH, useRawAbs)
+    local imgPos = useRawAbs and imgObj.AbsolutePosition or toScreenPos(imgObj)
+    local imgSz = imgObj.AbsoluteSize
+    local cur = imgObj.Parent
+    for _ = 1, 2 do
+        if not cur or not cur:IsA("GuiObject") then break end
+        if cur:IsA("ScreenGui") or cur:IsA("SurfaceGui") or cur:IsA("BillboardGui") then break end
+        local okClip, clipped = pcall(function() return cur.ClipsDescendants end)
+        if okClip and clipped then
+            local csz = cur.AbsoluteSize
+            if csz.X >= minW and csz.Y >= minH and csz.X <= maxW and csz.Y <= maxH then
+                -- Chỉ nhận khi ảnh thật sự tràn ra ngoài khung cắt (dấu hiệu spritesheet)
+                if imgSz.X > csz.X * 1.25 or imgSz.Y > csz.Y * 1.25 then
+                    local cpos = useRawAbs and cur.AbsolutePosition or toScreenPos(cur)
+                    local rx = math.floor((((imgPos.X - cpos.X) / math.max(1, csz.X)) * 20) + 0.5)
+                    local ry = math.floor((((imgPos.Y - cpos.Y) / math.max(1, csz.Y)) * 20) + 0.5)
+                    local rw = math.floor(((imgSz.X / math.max(1, csz.X)) * 10) + 0.5)
+                    local rh = math.floor(((imgSz.Y / math.max(1, csz.Y)) * 10) + 0.5)
+                    local cropTag = string.format("~crop:%d,%d,%d,%d", rx, ry, rw, rh)
+                    return cpos.X + csz.X * 0.5, cpos.Y + csz.Y * 0.5, csz.X, csz.Y, cropTag
+                end
+            end
+        end
+        cur = cur.Parent
+    end
+    return nil
 end
 
 -- Trả về (colorTag, lum) với bước làm tròn 0.2 để chịu được ám màu highlight nhẹ nhưng vẫn tách rõ Trắng/Đen
@@ -2427,6 +2510,11 @@ local function getVisualColorAndLum(inst)
     elseif inst:IsA("TextLabel") or inst:IsA("TextButton") then
         local okC, col = pcall(function() return inst.TextColor3 end)
         if okC and typeof(col) == "Color3" then r, g, b = col.R, col.G, col.B end
+        local okT, rawTxt = pcall(function() return inst.Text end)
+        if okT and type(rawTxt) == "string" then
+            local rr, rg, rb = parseRichTextColor(rawTxt)
+            if rr then r, g, b = rr, rg, rb end
+        end
     elseif inst:IsA("ViewportFrame") then
         local okC, col = pcall(function() return inst.ImageColor3 end)
         if okC and typeof(col) == "Color3" then r, g, b = col.R, col.G, col.B end
@@ -2436,7 +2524,8 @@ local function getVisualColorAndLum(inst)
     end
     -- Áp dụng UIGradient trung bình toàn bộ keypoints nếu game nhuộm quân bằng gradient
     local okG, grad = pcall(function() return inst:FindFirstChildOfClass("UIGradient") end)
-    if okG and grad and grad.Enabled then
+    local okEn, isEn = pcall(function() return grad and grad.Enabled end)
+    if okG and okEn and isEn then
         local okK, kps = pcall(function() return grad.Color.Keypoints end)
         if okK and type(kps) == "table" and #kps > 0 then
             local sr, sg, sb = 0, 0, 0
@@ -2470,9 +2559,9 @@ local function getVisualColorAndLum(inst)
     return tag, lum
 end
 
-local function getSpriteSignature(imgObj)
+local function getSpriteSignature(imgObj, cropTag)
     if not isImageVisiblyRendered(imgObj) then return nil, nil, 1 end
-    local base = getSpriteBaseSig(imgObj)
+    local base = getSpriteBaseSig(imgObj, cropTag)
     if not base then return nil, nil, 1 end
     local tag, lum = getVisualColorAndLum(imgObj)
     return base .. "|" .. tag, base, lum
@@ -2512,6 +2601,18 @@ local function getModelOrViewportSig(rootObj, prefix)
             if okTx and type(tid) == "string" and tid ~= "" and not bestTexKey then
                 bestTexKey = normalizeAssetId(tid)
             end
+        elseif d:IsA("Decal") or d:IsA("Texture") then
+            local okTr, tr = pcall(function() return d.Transparency end)
+            if (not okTr) or (type(tr) == "number" and tr < 0.92) then
+                local okTx, tid = pcall(function() return d.Texture end)
+                if okTx and type(tid) == "string" and tid ~= "" and not bestTexKey then
+                    bestTexKey = normalizeAssetId(tid)
+                end
+                local okC, c = pcall(function() return d.Color3 end)
+                if okC and typeof(c) == "Color3" then
+                    cSumR, cSumG, cSumB, cCnt = cSumR + c.R, cSumG + c.G, cSumB + c.B, cCnt + 1
+                end
+            end
         elseif d:IsA("BasePart") then
             local okTr, tr = pcall(function() return d.Transparency end)
             if (not okTr) or (type(tr) == "number" and tr < 0.90) then
@@ -2546,13 +2647,13 @@ local function getModelOrViewportSig(rootObj, prefix)
         end
     end
 
-    if partCount == 0 and not bestMeshKey then return nil, nil, 1 end
-    local key = bestMeshKey or bestPartKey
+    if partCount == 0 and not bestMeshKey and not bestTexKey then return nil, nil, 1 end
+    local key = bestMeshKey or (bestTexKey and (prefix .. ":tex:" .. bestTexKey)) or bestPartKey
     if not key then return nil, nil, 1 end
     if (not bestMeshKey) and partCount > 1 then
         key = key .. "#" .. tostring(partCount)
     end
-    if bestTexKey and not bestMeshKey then
+    if bestTexKey and not bestMeshKey and not key:find(":tex:", 1, true) then
         key = key .. "~" .. bestTexKey
     end
     local r, g, b = 1, 1, 1
@@ -2582,11 +2683,11 @@ local function getTextGlyphSignature(txtObj, cellW, cellH)
     if not txtObj or not (txtObj:IsA("TextLabel") or txtObj:IsA("TextButton")) then return nil, nil, 1 end
     if not isTextVisiblyRendered(txtObj) then return nil, nil, 1 end
     local sz = txtObj.AbsoluteSize
-    if sz.X < cellW * 0.26 or sz.Y < cellH * 0.26 then return nil, nil, 1 end
+    if sz.X < cellW * 0.22 or sz.Y < cellH * 0.22 then return nil, nil, 1 end
     local okT, txt = pcall(function() return txtObj.Text end)
     if not okT or type(txt) ~= "string" then return nil, nil, 1 end
-    local t = txt:match("^%s*(.-)%s*$")
-    if t == "" or #t > 6 then return nil, nil, 1 end
+    local t = stripRichTextTags(txt)
+    if t == "" or #t > 12 then return nil, nil, 1 end
     -- Loại bỏ nhãn tọa độ góc a-h / 1-8 nhỏ
     if #t == 1 and t:lower():match("^[1-8a-h]$") and sz.X < cellW * 0.52 and sz.Y < cellH * 0.52 then
         return nil, nil, 1
@@ -2605,24 +2706,40 @@ local function splitCandidatesByLuminance(candidates, forceFreqCap)
         bySig[it.sig][#bySig[it.sig]+1] = it
     end
     for sig, list in pairs(bySig) do
-        local cnt = #list
-        if cnt >= 2 and cnt <= (forceFreqCap or 20) then
+        local uniqCells = {}
+        local cellCnt = 0
+        for i = 1, #list do
+            local it = list[i]
+            local ck = (it.row and it.col) and (it.row .. "," .. it.col) or tostring(i)
+            if not uniqCells[ck] then
+                uniqCells[ck] = true
+                cellCnt = cellCnt + 1
+            end
+        end
+        if cellCnt >= 2 and cellCnt <= (forceFreqCap or 24) then
             local minL, maxL = math.huge, -math.huge
-            for i = 1, cnt do
+            for i = 1, #list do
                 local l = list[i].lum or 1
                 if l < minL then minL = l end
                 if l > maxL then maxL = l end
             end
             if (maxL - minL) >= 0.14 then
                 local mid = (minL + maxL) * 0.5
+                local hiCells, loCells = {}, {}
                 local hiCnt, loCnt = 0, 0
-                for i = 1, cnt do
-                    if (list[i].lum or 1) >= mid then hiCnt = hiCnt + 1 else loCnt = loCnt + 1 end
+                for i = 1, #list do
+                    local it = list[i]
+                    local ck = (it.row and it.col) and (it.row .. "," .. it.col) or tostring(i)
+                    if (it.lum or 1) >= mid then
+                        if not hiCells[ck] then hiCells[ck] = true; hiCnt = hiCnt + 1 end
+                    else
+                        if not loCells[ck] then loCells[ck] = true; loCnt = loCnt + 1 end
+                    end
                 end
                 if hiCnt >= 1 and loCnt >= 1 then
-                    local okSplit = (cnt <= 10) or (hiCnt <= 10 and loCnt <= 10)
+                    local okSplit = (cellCnt <= 10) or (hiCnt <= 12 and loCnt <= 12)
                     if okSplit then
-                        for i = 1, cnt do
+                        for i = 1, #list do
                             local tag = ((list[i].lum or 1) >= mid) and ":L" or ":D"
                             list[i].sig = sig .. tag
                         end
@@ -2722,10 +2839,11 @@ local function finalizeSpriteGrid(candidates, rect, cellCenters, modeName)
     local cellW = rect.w / 8
     local cellH = rect.h / 8
 
-    -- Tách các chữ ký bị trùng tag màu (vd 8 tốt Trắng + 8 tốt Đen chung asset ID) trước khi lọc nền
-    splitCandidatesByLuminance(candidates, 20)
-
+    -- Gán tọa độ lưới TRƯỚC để splitCandidatesByLuminance đếm chính xác số ô duy nhất (tránh lớp trùng làm vượt ngưỡng)
     assignGridCoords(candidates, rect, cellCenters)
+
+    -- Tách các chữ ký bị trùng tag màu (vd 8 tốt Trắng + 8 tốt Đen chung asset ID) trước khi lọc nền
+    splitCandidatesByLuminance(candidates, 24)
 
     local sqSigSeen = {}
     local sigFreq = {}
@@ -2751,13 +2869,15 @@ local function finalizeSpriteGrid(candidates, rect, cellCenters, modeName)
             if freq >= 1 and freq <= 12 then
                 local prev = cellChoice[it.row][it.col]
                 local itOpaque = ((it.alpha or 0) < 0.25) and 1 or 0
-                local itGood = (it.w >= cellW * 0.36 and it.h >= cellH * 0.36) and 1 or 0
+                local itGood = (it.w >= cellW * 0.36 and it.h >= cellH * 0.36
+                    and it.w <= cellW * 1.35 and it.h <= cellH * 1.35) and 1 or 0
                 local better = false
                 if not prev then
                     better = true
                 else
                     local pvOpaque = ((prev.alpha or 0) < 0.25) and 1 or 0
-                    local pvGood = (prev.w >= cellW * 0.36 and prev.h >= cellH * 0.36) and 1 or 0
+                    local pvGood = (prev.w >= cellW * 0.36 and prev.h >= cellH * 0.36
+                        and prev.w <= cellW * 1.35 and prev.h <= cellH * 1.35) and 1 or 0
                     if (it.nameBoost or 0) ~= (prev.nameBoost or 0) then better = ((it.nameBoost or 0) > (prev.nameBoost or 0))
                     elseif itOpaque ~= pvOpaque then better = (itOpaque > pvOpaque)
                     elseif itGood ~= pvGood then better = (itGood > pvGood)
@@ -2781,7 +2901,7 @@ local function finalizeSpriteGrid(candidates, rect, cellCenters, modeName)
             if ch then chosenList[#chosenList+1] = ch end
         end
     end
-    splitCandidatesByLuminance(chosenList, 20)
+    splitCandidatesByLuminance(chosenList, 24)
 
     local grid, baseGrid, lumGrid = {}, {}, {}
     for r = 1, 8 do
@@ -2823,8 +2943,10 @@ end
 local function buildSpriteGridForMode(descs, rect, cellCenters, mode)
     local cellW = rect.w / 8
     local cellH = rect.h / 8
-    local padX = cellW * 0.22
-    local padY = cellH * 0.22
+    local padX = cellW * 0.25
+    local padY = cellH * 0.25
+    local minW, minH = cellW * 0.18, cellH * 0.18
+    local maxW, maxH = cellW * 1.85, cellH * 1.85
     local candidates = {}
 
     for _, d in ipairs(descs) do
@@ -2839,43 +2961,46 @@ local function buildSpriteGridForMode(descs, rect, cellCenters, mode)
         if matchType and (not isOwnGui(d)) and (not isInWorldGui(d))
             and isInstanceVisible(d) and (not isIgnoredUiName(d.Name)) and (not isInIgnoredContainer(d)) then
             local sz = d.AbsoluteSize
-            if sz.X >= cellW * 0.22 and sz.Y >= cellH * 0.22
-                and sz.X <= cellW * 1.48 and sz.Y <= cellH * 1.48 then
+            local cx, cy, effW, effH, cropTag = nil, nil, sz.X, sz.Y, nil
+            if sz.X >= minW and sz.Y >= minH and sz.X <= maxW and sz.Y <= maxH then
                 local pos = toScreenPos(d)
-                local cx, cy = pos.X + sz.X * 0.5, pos.Y + sz.Y * 0.5
-                if cx >= rect.x - padX and cx <= rect.x + rect.w + padX
-                    and cy >= rect.y - padY and cy <= rect.y + rect.h + padY then
-                    local sig, baseSig, lum
-                    local alpha = 0
-                    if mode == "img" then
-                        sig, baseSig, lum = getSpriteSignature(d)
-                        local okTr, tr = pcall(function() return d.ImageTransparency end)
-                        if okTr and type(tr) == "number" then alpha = tr end
-                    elseif mode == "vp" then
-                        sig, baseSig, lum = getViewportSignature(d)
-                    else
-                        sig, baseSig, lum = getTextGlyphSignature(d, cellW, cellH)
-                        local okTr, tr = pcall(function() return d.TextTransparency end)
-                        if okTr and type(tr) == "number" then alpha = tr end
+                cx, cy = pos.X + sz.X * 0.5, pos.Y + sz.Y * 0.5
+            elseif mode == "img" and (sz.X > maxW or sz.Y > maxH) then
+                -- Hỗ trợ spritesheet bị cắt bằng Frame cha có ClipsDescendants = true
+                cx, cy, effW, effH, cropTag = getClippedImageInfo(d, minW, minH, maxW, maxH, false)
+            end
+            if cx and cy and cx >= rect.x - padX and cx <= rect.x + rect.w + padX
+                and cy >= rect.y - padY and cy <= rect.y + rect.h + padY then
+                local sig, baseSig, lum
+                local alpha = 0
+                if mode == "img" then
+                    sig, baseSig, lum = getSpriteSignature(d, cropTag)
+                    local okTr, tr = pcall(function() return d.ImageTransparency end)
+                    if okTr and type(tr) == "number" then alpha = tr end
+                elseif mode == "vp" then
+                    sig, baseSig, lum = getViewportSignature(d)
+                else
+                    sig, baseSig, lum = getTextGlyphSignature(d, cellW, cellH)
+                    local okTr, tr = pcall(function() return d.TextTransparency end)
+                    if okTr and type(tr) == "number" then alpha = tr end
+                end
+                if sig then
+                    local z = 0
+                    local okZ, zv = pcall(function() return d.ZIndex end)
+                    if okZ and type(zv) == "number" then z = zv end
+                    local nl = d.Name:lower()
+                    local pl = (d.Parent and d.Parent.Name:lower()) or ""
+                    local nameBoost = (nl:find("piece") or pl:find("piece") or nl:find("chess")) and 1 or 0
+                    if nl:find("highlight") or nl:find("select") or nl:find("lastmove")
+                        or nl:find("dot") or nl:find("ring") or nl:find("marker")
+                        or nl:find("shadow") or nl:find("glow") then
+                        nameBoost = -2
                     end
-                    if sig then
-                        local z = 0
-                        local okZ, zv = pcall(function() return d.ZIndex end)
-                        if okZ and type(zv) == "number" then z = zv end
-                        local nl = d.Name:lower()
-                        local pl = (d.Parent and d.Parent.Name:lower()) or ""
-                        local nameBoost = (nl:find("piece") or pl:find("piece") or nl:find("chess")) and 1 or 0
-                        if nl:find("highlight") or nl:find("select") or nl:find("lastmove")
-                            or nl:find("dot") or nl:find("ring") or nl:find("marker")
-                            or nl:find("shadow") or nl:find("glow") then
-                            nameBoost = -2
-                        end
-                        candidates[#candidates+1] = {
-                            cx = cx, cy = cy, sig = sig, baseSig = baseSig, lum = lum,
-                            z = z, area = sz.X * sz.Y, alpha = alpha, nameBoost = nameBoost,
-                            w = sz.X, h = sz.Y, inst = d,
-                        }
-                    end
+                    candidates[#candidates+1] = {
+                        cx = cx, cy = cy, sig = sig, baseSig = baseSig, lum = lum,
+                        z = z, area = effW * effH, alpha = alpha, nameBoost = nameBoost,
+                        w = effW, h = effH, inst = d,
+                    }
                 end
             end
         end
@@ -2963,28 +3088,46 @@ local function collectSurfaceGuiGrid(rect)
 
     if not bestSG or not bestFace then return nil, nil, nil, 0, 0, {}, nil end
     local okSgSz, sgSz = pcall(function() return bestSG.AbsoluteSize end)
-    if not okSgSz or not sgSz or sgSz.X < 10 or sgSz.Y < 10 then return nil, nil, nil, 0, 0, {}, nil end
+    if (not okSgSz) or (not sgSz) or sgSz.X < 10 or sgSz.Y < 10 then
+        local okCS, cs = pcall(function() return bestSG.CanvasSize end)
+        if okCS and cs and cs.X >= 10 and cs.Y >= 10 then
+            sgSz = cs
+        else
+            return nil, nil, nil, 0, 0, {}, nil
+        end
+    end
 
     local okD, descs = pcall(function() return bestSG:GetDescendants() end)
     if not okD or type(descs) ~= "table" then return nil, nil, nil, 0, 0, {}, nil end
 
     local cellW, cellH = rect.w / 8, rect.h / 8
+    local minSgW, minSgH = sgSz.X * 0.02, sgSz.Y * 0.02
+    local maxSgW, maxSgH = sgSz.X * 0.28, sgSz.Y * 0.28
     local candidates = {}
     local metaGrid = {}
     for r = 1, 8 do metaGrid[r] = {0,0,0,0,0,0,0,0} end
     local metaCount = 0
 
     for _, d in ipairs(descs) do
-        if d:IsA("GuiObject") and d.Visible and (not isIgnoredUiName(d.Name)) and (not isInIgnoredContainer(d)) then
+        if d:IsA("GuiObject") and isInstanceVisible(d) and (not isIgnoredUiName(d.Name)) and (not isInIgnoredContainer(d)) then
             local dsz = d.AbsoluteSize
             local dp = d.AbsolutePosition
-            if dsz.X > 4 and dsz.Y > 4 and dsz.X <= sgSz.X * 0.22 and dsz.Y <= sgSz.Y * 0.22 then
-                local un = ((dp.X + dsz.X * 0.5) / sgSz.X) * 2 - 1
-                local vn = ((dp.Y + dsz.Y * 0.5) / sgSz.Y) * 2 - 1
+            local effCx, effCy, cropTag = nil, nil, nil
+            if dsz.X > 4 and dsz.Y > 4 and dsz.X <= maxSgW and dsz.Y <= maxSgH then
+                effCx, effCy = dp.X + dsz.X * 0.5, dp.Y + dsz.Y * 0.5
+            elseif (d:IsA("ImageLabel") or d:IsA("ImageButton")) and (dsz.X > maxSgW or dsz.Y > maxSgH) then
+                local ccx, ccy, _, _, ct = getClippedImageInfo(d, minSgW, minSgH, maxSgW, maxSgH, true)
+                if ccx and ccy then
+                    effCx, effCy, cropTag = ccx, ccy, ct
+                end
+            end
+            if effCx and effCy then
+                local un = (effCx / sgSz.X) * 2 - 1
+                local vn = (effCy / sgSz.Y) * 2 - 1
                 local wPos = bestFace.cf * (bestFace.c + bestFace.u * un + bestFace.v * vn)
                 local sp, inFront = worldToLocalScreen(wPos)
-                if sp and inFront and sp.X >= rect.x - cellW * 0.2 and sp.X <= rect.x + rect.w + cellW * 0.2
-                    and sp.Y >= rect.y - cellH * 0.2 and sp.Y <= rect.y + rect.h + cellH * 0.2 then
+                if sp and inFront and sp.X >= rect.x - cellW * 0.25 and sp.X <= rect.x + rect.w + cellW * 0.25
+                    and sp.Y >= rect.y - cellH * 0.25 and sp.Y <= rect.y + rect.h + cellH * 0.25 then
                     local mp = detectPieceOnInstance(d, { inSquare = true, allowSingleChar = false })
                     if mp then
                         local col = math.max(1, math.min(8, math.floor(((sp.X - rect.x) / rect.w) * 8) + 1))
@@ -2997,7 +3140,7 @@ local function collectSurfaceGuiGrid(rect)
                     local sig, baseSig, lum = nil, nil, 1
                     local alpha = 0
                     if d:IsA("ImageLabel") or d:IsA("ImageButton") then
-                        sig, baseSig, lum = getSpriteSignature(d)
+                        sig, baseSig, lum = getSpriteSignature(d, cropTag)
                         local okTr, tr = pcall(function() return d.ImageTransparency end)
                         if okTr and type(tr) == "number" then alpha = tr end
                     elseif d:IsA("ViewportFrame") then
@@ -3005,8 +3148,8 @@ local function collectSurfaceGuiGrid(rect)
                     elseif d:IsA("TextLabel") or d:IsA("TextButton") then
                         local okT, txt = pcall(function() return d.Text end)
                         if okT and type(txt) == "string" then
-                            local t = txt:match("^%s*(.-)%s*$")
-                            if t ~= "" and #t <= 6 and isTextVisiblyRendered(d) then
+                            local t = stripRichTextTags(txt)
+                            if t ~= "" and #t <= 12 and isTextVisiblyRendered(d) then
                                 local tag, tl = getVisualColorAndLum(d)
                                 baseSig = "txt:" .. t
                                 sig = baseSig .. "|" .. tag
@@ -3087,8 +3230,10 @@ local function collect3DBoardGrid(rect)
                         flatBoards[#flatBoards+1] = { part = d, pos = pos, sz = sz, sp = sp }
                     end
                 end
-                -- Ứng viên quân cờ: kích thước vừa phải (0.2..5.5 studs) và không phải mặt nền dẹt
-                if maxDim >= 0.2 and maxDim <= 5.5 and (not (minDim < 0.12 and sz.X > 2 and sz.Z > 2)) then
+                -- Ứng viên quân cờ: kích thước vừa phải (0.2..5.5 studs) và không phải mặt nền dẹt (trừ khi có Decal/Texture quân)
+                local hasDecalTex = (minDim < 0.12 and sz.X > 2 and sz.Z > 2)
+                    and ((d:FindFirstChildOfClass("Decal") ~= nil) or (d:FindFirstChildOfClass("Texture") ~= nil))
+                if maxDim >= 0.2 and maxDim <= 5.5 and ((not (minDim < 0.12 and sz.X > 2 and sz.Z > 2)) or hasDecalTex) then
                     -- Leo lên Model bao ngoài nếu Model đó có cỡ của 1 quân cờ
                     local target = d
                     local cur = d.Parent
@@ -3258,7 +3403,14 @@ collectSpriteGrid = function(rect, gridRows)
 
     local bestGrid, bestBase, bestLum, bestKept, bestUniq, bestSamples, bestDiag = nil, nil, nil, 0, 0, {}, nil
     local bestScore = -1
-    local function consider(g, bg, lg, kept, uniq, samples, diag)
+    local modeStats = {}
+    local function consider(g, bg, lg, kept, uniq, samples, diag, modeTag)
+        local key = (diag and diag.mode) or modeTag or "?"
+        if diag then
+            modeStats[key] = string.format("%d/%d/%d/%d", diag.raw or 0, kept or 0, uniq or 0, diag.droppedBg or 0)
+        elseif modeTag then
+            modeStats[key] = "0/0/0/0"
+        end
         if not g or kept == 0 then return end
         local sc = scoreCandidateMode(kept, uniq, diag and diag.metaCount or 0)
         if sc > bestScore then
@@ -3271,23 +3423,29 @@ collectSpriteGrid = function(rect, gridRows)
     if pgui then
         local okD, descs = pcall(function() return pgui:GetDescendants() end)
         if okD and type(descs) == "table" then
-            consider(buildSpriteGridForMode(descs, rect, cellCenters, "img"))
+            local g, bg, lg, k, u, s, dg = buildSpriteGridForMode(descs, rect, cellCenters, "img")
+            consider(g, bg, lg, k, u, s, dg, "img")
             if bestKept < 28 or bestUniq < 6 then
-                consider(buildSpriteGridForMode(descs, rect, cellCenters, "vp"))
+                g, bg, lg, k, u, s, dg = buildSpriteGridForMode(descs, rect, cellCenters, "vp")
+                consider(g, bg, lg, k, u, s, dg, "vp")
             end
             if bestKept < 28 or bestUniq < 6 then
-                consider(buildSpriteGridForMode(descs, rect, cellCenters, "txt"))
+                g, bg, lg, k, u, s, dg = buildSpriteGridForMode(descs, rect, cellCenters, "txt")
+                consider(g, bg, lg, k, u, s, dg, "txt")
             end
         end
     end
 
     if bestKept < 20 or bestUniq < 6 then
-        consider(collectSurfaceGuiGrid(rect))
+        local g, bg, lg, k, u, s, dg = collectSurfaceGuiGrid(rect)
+        consider(g, bg, lg, k, u, s, dg, "surface")
     end
     if bestKept < 16 or bestUniq < 6 then
-        consider(collect3DBoardGrid(rect))
+        local g, bg, lg, k, u, s, dg = collect3DBoardGrid(rect)
+        consider(g, bg, lg, k, u, s, dg, "3d")
     end
 
+    SpriteLearner.modeStats = modeStats
     SpriteLearner.lastFoundCount = bestKept
     SpriteLearner.lastUniqueCount = bestUniq
     SpriteLearner.lastSamples = bestSamples or {}
@@ -3881,6 +4039,11 @@ local function readBoardFromGuiRect(rect)
         end
     end
     if bestInfo then
+        SpriteLearner.lastBestInfoDesc = string.format("%s (%s %dx%d)",
+            bestInfo.container and bestInfo.container.Name or "?",
+            tostring(bestInfo.layoutKind),
+            math.floor(bestInfo.rect.w + 0.5),
+            math.floor(bestInfo.rect.h + 0.5))
         local fen, err, summary, spriteTried = extractBoardFromInfo(bestInfo)
         didSpriteAttempt = spriteTried == true
         if fen then
@@ -3889,20 +4052,22 @@ local function readBoardFromGuiRect(rect)
             return fen, nil, nil, summary
         end
         bestErr = err
+    else
+        SpriteLearner.lastBestInfoDesc = "none"
     end
 
     local turn, myColor, turnExplicit = detectGuiTurn()
     turn = turn or 1
 
-    -- 2. Thử SpriteLearner trực tiếp trên đúng vùng chữ nhật người dùng vừa khoanh
-    -- (tránh cộng đôi failStreak nếu bước 1 đã thử SpriteLearner rồi)
-    local keptCount, uniqueCount, sReason = SpriteLearner.lastFoundCount, SpriteLearner.lastUniqueCount, ""
-    if not didSpriteAttempt then
-        local sFen, sSummary
-        sFen, sSummary, keptCount, uniqueCount, sReason = decodeSpriteBoard(rect, nil, myColor, turn, turnExplicit, false)
-        if sFen and sSummary then
-            return sFen, nil, nil, sSummary
-        end
+    -- 2. Luôn thử SpriteLearner trực tiếp trên đúng vùng chữ nhật người dùng vừa khoanh nếu bước 1 chưa ra FEN
+    -- (truyền isSecondaryProbe=didSpriteAttempt để tránh cộng đôi failStreak)
+    local keptCount, uniqueCount, sReason = SpriteLearner.lastFoundCount or 0, SpriteLearner.lastUniqueCount or 0, ""
+    local sFen, sSummary, sKept, sUniq, sr = decodeSpriteBoard(rect, nil, myColor, turn, turnExplicit, didSpriteAttempt)
+    if sFen and sSummary then
+        return sFen, nil, nil, sSummary
+    end
+    if (sKept or 0) >= keptCount then
+        keptCount, uniqueCount, sReason = sKept or 0, sUniq or 0, sr or ""
     end
 
     -- 3. Quét metadata dự phòng (KHÔNG chấp nhận ký tự đơn rời rạc, tránh đọc nhầm chữ thành vua/hậu ảo!)
@@ -3910,6 +4075,7 @@ local function readBoardFromGuiRect(rect)
     for r = 1, 8 do rawGrid[r] = {0,0,0,0,0,0,0,0} end
     local padX, padY = rect.w * 0.03, rect.h * 0.03
     local matchedInsts = {}
+    local metaHits = {}
     local mapped, conflicts = 0, 0
 
     for _, d in ipairs(descs) do
@@ -3928,7 +4094,7 @@ local function readBoardFromGuiRect(rect)
                         cur = cur.Parent
                     end
                     if not skip then
-                        local p = detectPieceOnInstance(d, { inSquare = false, allowSingleChar = false })
+                        local p, pk = detectPieceOnInstance(d, { inSquare = false, allowSingleChar = false })
                         if p then
                             local col = math.max(1, math.min(8, math.floor(((cx - rect.x) / rect.w) * 8) + 1))
                             local row = math.max(1, math.min(8, math.floor(((cy - rect.y) / rect.h) * 8) + 1))
@@ -3936,6 +4102,11 @@ local function readBoardFromGuiRect(rect)
                                 rawGrid[row][col] = p
                                 matchedInsts[d] = true
                                 mapped = mapped + 1
+                                if #metaHits < 4 then
+                                    local pn = d.Parent and d.Parent.Name or "?"
+                                    metaHits[#metaHits+1] = string.format("%s.%s(%s) p=%d[%s] %dx%d",
+                                        d.ClassName, d.Name, pn, p, tostring(pk), math.floor(sz.X), math.floor(sz.Y))
+                                end
                             else
                                 conflicts = conflicts + 1
                             end
@@ -3945,6 +4116,7 @@ local function readBoardFromGuiRect(rect)
             end
         end
     end
+    SpriteLearner.lastMetaHits = metaHits
 
     local modeLabel = (SpriteLearner.lastDebugKind == "vp" and "3D Viewport")
         or (SpriteLearner.lastDebugKind == "txt" and "Glyph chữ")
@@ -3958,7 +4130,7 @@ local function readBoardFromGuiRect(rect)
             return nil, string.format("Thấy %d %s (%d loại)%s — hãy khoanh ở đầu ván để học",
                 keptCount, modeLabel, uniqueCount or 0, extra), nil, nil
         end
-        return nil, bestErr or "Không thấy ảnh/quân 3D trong vùng vừa khoanh (bấm Debug F9)", nil, nil
+        return nil, bestErr or "Không thấy ảnh/quân 3D trong vùng vừa khoanh — bấm nút Log để xem", nil, nil
     end
 
     local isFlipped = detectBoardFlip(rect, rawGrid, myColor)
@@ -3976,7 +4148,7 @@ local function readBoardFromGuiRect(rect)
         if keptCount and keptCount >= 2 then
             return nil, string.format("Thấy %d %s (%d loại), chỉ có %d nhãn rời — chưa học đủ quân", keptCount, modeLabel, uniqueCount or 0, mapped), nil, nil
         end
-        return nil, string.format("Chỉ đọc được %d quân rời (nghi nhiễu — đã chặn gợi ý ảo)", mapped), nil, nil
+        return nil, string.format("Chỉ đọc được %d quân rời (nghi nhiễu — bấm nút Log để kiểm tra)", mapped), nil, nil
     end
     if conflicts > mapped * 0.25 then
         return nil, string.format("Phát hiện %d ô bị chồng quân (đã chặn để tránh gợi ý sai)", conflicts), nil, nil
@@ -4280,6 +4452,126 @@ local function debugScanGame()
 
     print("=== KẾT QUẢ: FEN hợp lệ =", validCount, "| Chuỗi rác đã chặn =", rejectedCount, "| Remotes =", remoteCount, "===")
     return validCount
+end
+
+-- Tạo báo cáo chẩn đoán ngắn gọn để hiển thị & copy ngay trong popup (không cần mở F9 trên điện thoại)
+local function buildRectDiagnosticText(rect)
+    local lines = {}
+    local inset = getGuiInset()
+    local origin = getScreenOrigin()
+    local vp = getFullScreenSize()
+    lines[#lines+1] = string.format("VP=%dx%d Ori=%d,%d Ins=%d,%d",
+        math.floor(vp.X), math.floor(vp.Y), math.floor(origin.X), math.floor(origin.Y),
+        math.floor(inset.X), math.floor(inset.Y))
+
+    if rect then
+        lines[#lines+1] = string.format("Rect=%d,%d %dx%d cell=%.1fx%.1f",
+            math.floor(rect.x), math.floor(rect.y), math.floor(rect.w), math.floor(rect.h),
+            rect.w / 8, rect.h / 8)
+    else
+        lines[#lines+1] = "Rect=nil"
+    end
+
+    local ms = SpriteLearner.modeStats or {}
+    lines[#lines+1] = string.format("Modes(raw/kept/uniq/bg): img=%s vp=%s txt=%s surf=%s 3d=%s",
+        tostring(ms.img or "-"), tostring(ms.vp or "-"), tostring(ms.txt or "-"),
+        tostring(ms.surface or "-"), tostring(ms["3d"] or "-"))
+    lines[#lines+1] = "BestInfo=" .. tostring(SpriteLearner.lastBestInfoDesc or "?")
+    lines[#lines+1] = "Diag=" .. tostring(SpriteLearner.lastDiag or "?")
+
+    if SpriteLearner.lastMetaHits and #SpriteLearner.lastMetaHits > 0 then
+        lines[#lines+1] = "MetaHit: " .. table.concat(SpriteLearner.lastMetaHits, " ; ")
+    end
+
+    local pgui = localPlayer and localPlayer:FindFirstChild("PlayerGui")
+    local sgNames = {}
+    local surfGuiP, bbGuiP = 0, 0
+    local sampleItems = {}
+    local clsCounts = {}
+
+    if pgui then
+        for _, ch in ipairs(pgui:GetChildren()) do
+            if ch:IsA("ScreenGui") and not isOwnGui(ch) and ch.Enabled then
+                sgNames[#sgNames+1] = ch.Name
+            end
+        end
+        local okD, descs = pcall(function() return pgui:GetDescendants() end)
+        if okD and type(descs) == "table" then
+            for _, d in ipairs(descs) do
+                if not isOwnGui(d) then
+                    if d:IsA("SurfaceGui") and d.Enabled then surfGuiP = surfGuiP + 1
+                    elseif d:IsA("BillboardGui") and d.Enabled then bbGuiP = bbGuiP + 1 end
+                    if rect and d:IsA("GuiObject") and isInstanceVisible(d) then
+                        local sz = d.AbsoluteSize
+                        local pos = toScreenPos(d)
+                        local cx, cy = pos.X + sz.X * 0.5, pos.Y + sz.Y * 0.5
+                        if cx >= rect.x - 10 and cx <= rect.x + rect.w + 10
+                            and cy >= rect.y - 10 and cy <= rect.y + rect.h + 10
+                            and sz.X >= 6 and sz.Y >= 6 then
+                            local cn = d.ClassName
+                            clsCounts[cn] = (clsCounts[cn] or 0) + 1
+                            local isInteresting = (d:IsA("ImageLabel") or d:IsA("ImageButton")
+                                or d:IsA("ViewportFrame") or d:IsA("TextLabel") or d:IsA("TextButton")
+                                or (d:IsA("Frame") and d.ClipsDescendants))
+                            if isInteresting and #sampleItems < 8 then
+                                local extra = ""
+                                if d:IsA("ImageLabel") or d:IsA("ImageButton") then
+                                    local img = getImageAssetString(d)
+                                    local nid = img:match("rbxassetid://(%d+)") or img:match("[?&]id=(%d+)") or img
+                                    if nid:match("^%d+$") then nid = "id:" .. nid end
+                                    local ro = d.ImageRectOffset
+                                    local icUri = ""
+                                    local okIC, ic = pcall(function() return d.ImageContent end)
+                                    if okIC and ic then
+                                        local okU, u = pcall(function() return ic.Uri end)
+                                        if okU and type(u) == "string" and u ~= "" then icUri = " IC" end
+                                    end
+                                    extra = string.format("img=%s ro=%d,%d tr=%.1f%s",
+                                        nid:sub(1, 18), math.floor(ro.X), math.floor(ro.Y), d.ImageTransparency or 0, icUri)
+                                elseif d:IsA("TextLabel") or d:IsA("TextButton") then
+                                    local txt = stripRichTextTags(d.Text or ""):sub(1, 12)
+                                    extra = string.format("txt=%q", txt)
+                                elseif d:IsA("ViewportFrame") then
+                                    extra = "kids=" .. tostring(#d:GetChildren())
+                                elseif d:IsA("Frame") then
+                                    extra = "clip=1 kids=" .. tostring(#d:GetChildren())
+                                end
+                                local pn = d.Parent and d.Parent.Name or "?"
+                                sampleItems[#sampleItems+1] = string.format("- %s %s(%s) %dx%d z=%d %s",
+                                    cn:gsub("Label","L"):gsub("Button","B"):gsub("ViewportFrame","VP"),
+                                    d.Name:sub(1, 12), pn:sub(1, 10),
+                                    math.floor(sz.X), math.floor(sz.Y), d.ZIndex or 0, extra)
+                            end
+                        end
+                    end
+                end
+            end
+        end
+    end
+
+    local surfGuiW, bbGuiW = 0, 0
+    if workspace then
+        local okWD, wDescs = pcall(function() return workspace:GetDescendants() end)
+        if okWD and type(wDescs) == "table" then
+            for _, d in ipairs(wDescs) do
+                if d:IsA("SurfaceGui") and d.Enabled then surfGuiW = surfGuiW + 1
+                elseif d:IsA("BillboardGui") and d.Enabled then bbGuiW = bbGuiW + 1 end
+            end
+        end
+    end
+
+    local clsParts = {}
+    for k, v in pairs(clsCounts) do clsParts[#clsParts+1] = k .. ":" .. tostring(v) end
+    table.sort(clsParts)
+    lines[#lines+1] = string.format("SG=[%s] Surf=%dP/%dW BB=%dP/%dW",
+        table.concat(sgNames, ","), surfGuiP, surfGuiW, bbGuiP, bbGuiW)
+    if #clsParts > 0 then
+        lines[#lines+1] = "InRectCls: " .. table.concat(clsParts, " ")
+    end
+    for i = 1, #sampleItems do
+        lines[#lines+1] = sampleItems[i]
+    end
+    return table.concat(lines, "\n")
 end
 
 -- ============================================================
@@ -4708,9 +5000,10 @@ fenCopyBtn.MouseButton1Click:Connect(function()
         fenPopupStatus.TextColor3 = Color3.fromRGB(255,140,120)
         return
     end
+    local isLog = txt:sub(1, 3) == "VP="
     if copyTextToClipboard(txt) then
-        fenCopyBtn.Text = "Đã copy!"
-        fenPopupStatus.Text = "Đã copy mã FEN vào clipboard — dán vào ô FEN để phân tích"
+        fenCopyBtn.Text = isLog and "Đã copy log!" or "Đã copy!"
+        fenPopupStatus.Text = isLog and "Đã copy log chẩn đoán — gửi lại để sửa chính xác" or "Đã copy mã FEN vào clipboard — dán vào ô FEN để phân tích"
         fenPopupStatus.TextColor3 = Color3.fromRGB(130,236,174)
     else
         pcall(function()
@@ -4727,6 +5020,17 @@ fenCopyBtn.MouseButton1Click:Connect(function()
             fenCopyBtn.Text = "Copy FEN"
         end
     end)
+end)
+
+fenLogBtn.MouseButton1Click:Connect(function()
+    local logTxt = buildRectDiagnosticText(OCR.boardRect)
+    fenPopupBox.Text = logTxt
+    fenPopupBox.TextColor3 = Color3.fromRGB(178,214,255)
+    fenPopupStatus.Text = "Log chẩn đoán vùng khoanh — bấm Copy FEN để sao chép"
+    fenPopupStatus.TextColor3 = Color3.fromRGB(160,206,255)
+    positionFenPopupNearRect(OCR.boardRect)
+    fenPopup.Visible = true
+    print("=== [ngphu hub v10] LOG CHẨN ĐOÁN ===\n" .. logTxt)
 end)
 
 fenPasteAnalyzeBtn.MouseButton1Click:Connect(function()
@@ -5029,11 +5333,20 @@ debugBtn.MouseButton1Click:Connect(function()
     local found = debugScanGame()
     if found > 0 then
         detailLabel.Text = "Thấy " .. tostring(found) .. " FEN hợp lệ (xem F9)"
-    elseif OCR.boardRect then
-        detailLabel.Text = string.format("Khung %dx%d | đã in tọa độ (F9)",
-            math.floor(OCR.boardRect.w + 0.5), math.floor(OCR.boardRect.h + 0.5))
     else
-        detailLabel.Text = "Chưa khoanh tay | đã in tọa độ (F9)"
+        local logTxt = buildRectDiagnosticText(OCR.boardRect)
+        fenPopupBox.Text = logTxt
+        fenPopupBox.TextColor3 = Color3.fromRGB(178,214,255)
+        fenPopupStatus.Text = "Log chẩn đoán vùng khoanh — bấm Copy FEN để sao chép"
+        fenPopupStatus.TextColor3 = Color3.fromRGB(160,206,255)
+        positionFenPopupNearRect(OCR.boardRect)
+        fenPopup.Visible = true
+        if OCR.boardRect then
+            detailLabel.Text = string.format("Khung %dx%d | đã mở Log chẩn đoán",
+                math.floor(OCR.boardRect.w + 0.5), math.floor(OCR.boardRect.h + 0.5))
+        else
+            detailLabel.Text = "Chưa khoanh tay | đã mở Log chẩn đoán"
+        end
     end
 end)
 
