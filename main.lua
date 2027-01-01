@@ -1,12 +1,11 @@
 --[[
-    ngphu hub - Chess Hint v9 (Tự khoanh vùng + Tự học ảnh quân cờ + Chặn nước đi ảo)
-    - Tự động khoanh vùng bàn cờ 2D GUI trên PlayerGui (không cần Calibrate tay, hỗ trợ mobile/Delta)
-    - TỰ HỌC 12 LOẠI QUÂN từ ImageLabel / rbxassetid / rbxthumb / sprite sheet (không cần Text/Attribute/Name!)
-    - Quét sâu mọi lớp overlay (Pieces/White/Black lồng nhiều tầng, sibling ScreenGui)
-    - Hỗ trợ tên quân kèm số (wP1, WhitePawn2, bN3) & màu theo BoolValue/IsWhite/Folder cha/ImageColor3
-    - Chặn triệt để lỗi đọc nhầm nhãn chữ rác thành bàn cờ ảo (vd k7/8/8/8/8/8/K2Q4/8)
-    - Xác minh nước gợi ý bắt buộc bằng verifyMove() + tô sáng ô đi/đến trực tiếp trên bàn cờ
-    - Đọc bàn cờ đa tầng: Game FEN -> Tự khoanh GUI (metadata + SpriteLearner) -> Vùng chọn tay -> OCR
+    ngphu hub - Chess Hint v10 (Chỉ khoanh tay + Căn chuẩn iPhone 12 Pro Max)
+    - Đã xoá tự động khoanh vùng — chỉ dùng Khoanh tay (chạm 2 góc hoặc kéo thả kèm lưới 8x8)
+    - Chuẩn hoá hệ tọa độ theo ScreenGui thực tế (hết lệch tỉ lệ / tai thỏ / TopBar inset)
+    - Căn chỉnh giao diện gọn gàng, vùng an toàn & tự co giãn cho iPhone 12 Pro Max (926x428 / 428x926)
+    - Tự học 12 loại quân từ ảnh trong đúng vùng đã khoanh tay (SpriteLearner)
+    - Chặn triệt để gợi ý ảo & xác minh nước đi bắt buộc bằng verifyMove()
+    - Đọc bàn cờ: Game FEN -> Đọc GUI / SpriteLearner trong vùng khoanh tay -> OCR
 ]]
 
 local okRun, errRun = pcall(function()
@@ -745,7 +744,7 @@ local GuiService = game:GetService("GuiService")
 local CoreGui = game:GetService("CoreGui")
 local localPlayer = Players.LocalPlayer
 
-local GUI_NAME = "NgphuHubChessHintGui_v9"
+local GUI_NAME = "NgphuHubChessHintGui_v10"
 local PROMO_NAMES_VI = {q="Hậu", r="Xe", b="Tượng", n="Mã"}
 
 for _, parent in ipairs({CoreGui, localPlayer and localPlayer:FindFirstChild("PlayerGui")}) do
@@ -758,6 +757,7 @@ for _, parent in ipairs({CoreGui, localPlayer and localPlayer:FindFirstChild("Pl
             "NgphuHubChessHintGui_v7",
             "NgphuHubChessHintGui_v8",
             "NgphuHubChessHintGui_v9",
+            "NgphuHubChessHintGui_v10",
         }) do
             local old = parent:FindFirstChild(name)
             if old then pcall(function() old:Destroy() end) end
@@ -780,15 +780,100 @@ local screenGui = create("ScreenGui",{
     Name=GUI_NAME, ResetOnSpawn=false, IgnoreGuiInset=true,
     ZIndexBehavior=Enum.ZIndexBehavior.Sibling,
 }, guiParent)
+-- Mở toàn màn hình để overlay không bị cắt/lệch do tai thỏ iPhone 12 Pro Max
+pcall(function() screenGui.ScreenInsets = Enum.ScreenInsets.None end)
+pcall(function() screenGui.ClipToDeviceSafeArea = false end)
+pcall(function() screenGui.SafeAreaCompatibility = Enum.SafeAreaCompatibility.None end)
+pcall(function() screenGui.DisplayOrder = 100 end)
 
--- Lớp overlay không chặn click: khung tự khoanh vùng & tô sáng ô đi/đến
+-- Mốc gốc (0,0) thực tế của screenGui trong hệ tọa độ CoreUISafeInsets
+-- Giúp đồng bộ tuyệt đối giữa InputObject.Position, GuiObject.AbsolutePosition và overlay trên mọi máy
+local coordOriginFrame = create("Frame",{
+    Name="_CoordOrigin",
+    Size=UDim2.new(0,0,0,0),
+    Position=UDim2.new(0,0,0,0),
+    AnchorPoint=Vector2.new(0,0),
+    BackgroundTransparency=1,
+    BorderSizePixel=0,
+    Active=false,
+    Visible=true,
+}, screenGui)
+
+local function getGuiInset()
+    local ok, tl = pcall(function()
+        local a = GuiService:GetGuiInset()
+        return a
+    end)
+    if ok and tl then return tl end
+    return Vector2.new(0, 0)
+end
+
+local function getScreenOrigin()
+    local ok, pos = pcall(function() return coordOriginFrame.AbsolutePosition end)
+    if ok and pos then return pos end
+    local inset = getGuiInset()
+    return Vector2.new(-inset.X, -inset.Y)
+end
+
+local function getFullScreenSize()
+    local ok, sz = pcall(function() return screenGui.AbsoluteSize end)
+    if ok and sz and sz.X > 100 and sz.Y > 100 then return sz end
+    local cam = workspace and workspace.CurrentCamera
+    if cam and cam.ViewportSize.X > 100 and cam.ViewportSize.Y > 100 then
+        return cam.ViewportSize
+    end
+    return Vector2.new(926, 428)
+end
+
+-- Vùng an toàn cho menu/nút (tránh tai thỏ 47px, thanh Roblox trên và home bar 21-34px của iPhone 12 Pro Max)
+local function getSafeBounds()
+    local vp = getFullScreenSize()
+    local origin = getScreenOrigin()
+    local inset = getGuiInset()
+    local cam = workspace and workspace.CurrentCamera
+    local camVp = cam and cam.ViewportSize or nil
+    local isLandscape = vp.X >= vp.Y
+    local isIPhoneLike = (vp.X >= 700 and vp.X <= 1020 and vp.Y >= 360 and vp.Y <= 490)
+        or (vp.Y >= 700 and vp.Y <= 1020 and vp.X >= 360 and vp.X <= 490)
+
+    local sideInsetFromCam = 0
+    if isLandscape and camVp and camVp.X > 0 and vp.X > camVp.X then
+        sideInsetFromCam = math.floor((vp.X - camVp.X) * 0.5)
+    end
+    local leftPad = (isLandscape and (-origin.X > 4 or sideInsetFromCam > 4 or isIPhoneLike))
+        and math.max(47, math.floor(-origin.X), sideInsetFromCam) + 6
+        or 10
+    local rightPad = (isLandscape and (sideInsetFromCam > 4 or isIPhoneLike or -origin.X > 4))
+        and math.max(47, sideInsetFromCam, math.floor(-origin.X)) + 6
+        or 10
+    local topPad = math.max(math.floor(math.max(inset.Y, -origin.Y)) + 6, isLandscape and (isIPhoneLike and 48 or 42) or (isIPhoneLike and 56 or 44))
+    local bottomPad = isLandscape and (isIPhoneLike and 22 or 10) or (isIPhoneLike and 34 or 12)
+
+    local minX = math.min(leftPad, vp.X * 0.18)
+    local maxX = math.max(minX + 120, vp.X - math.min(rightPad, vp.X * 0.18))
+    local minY = math.min(topPad, vp.Y * 0.22)
+    local maxY = math.max(minY + 120, vp.Y - math.min(bottomPad, vp.Y * 0.18))
+    return {
+        vp = vp,
+        isLandscape = isLandscape,
+        isIPhoneLike = isIPhoneLike,
+        minX = minX,
+        minY = minY,
+        maxX = maxX,
+        maxY = maxY,
+        w = maxX - minX,
+        h = maxY - minY,
+    }
+end
+
+-- Lớp overlay không chặn click: khung vùng khoanh tay & tô sáng ô đi/đến (tỉ lệ 1:1, không UIScale)
 local boardOutline = create("Frame",{
-    Name="KhungTuKhoanhVung", Size=UDim2.new(0,0,0,0),
+    Name="KhungKhoanhTay", Size=UDim2.new(0,0,0,0),
     BackgroundTransparency=1, BorderSizePixel=0,
     Visible=false, Active=false, ZIndex=2,
 }, screenGui)
 local boardOutlineStroke = create("UIStroke",{
-    Color=Color3.fromRGB(68, 224, 148), Thickness=2, Transparency=0.15,
+    Color=Color3.fromRGB(92, 168, 255), Thickness=2, Transparency=0.15,
 }, boardOutline)
 
 local moveFromBox = create("Frame",{
@@ -807,16 +892,46 @@ local moveToBox = create("Frame",{
 }, screenGui)
 create("UIStroke",{Color=Color3.fromRGB(130, 250, 185), Thickness=2.2}, moveToBox)
 
+-- Thanh hướng dẫn nổi khi đang khoanh tay (nhỏ gọn, tránh tai thỏ & không che bàn cờ)
+local calBanner = create("Frame",{
+    Name="ThanhKhoanhTay",
+    Size=UDim2.new(0,300,0,34),
+    Position=UDim2.new(0.5,-150,0,50),
+    BackgroundColor3=Color3.fromRGB(20,24,34),
+    BackgroundTransparency=0.06,
+    Visible=false, Active=true, ZIndex=16,
+}, screenGui)
+create("UICorner",{CornerRadius=UDim.new(0,9)},calBanner)
+create("UIStroke",{Color=Color3.fromRGB(92,168,255),Thickness=1.4},calBanner)
+local calBannerText = create("TextLabel",{
+    Size=UDim2.new(1,-68,1,0), Position=UDim2.new(0,10,0,0),
+    BackgroundTransparency=1,
+    Text="Khoanh tay: chạm góc trên-trái (hoặc kéo)",
+    TextColor3=Color3.fromRGB(240,244,255),
+    TextXAlignment=Enum.TextXAlignment.Left,
+    TextTruncate=Enum.TextTruncate.AtEnd,
+    Font=Enum.Font.GothamSemibold, TextSize=11, ZIndex=17,
+}, calBanner)
+local calCancelBtn = create("TextButton",{
+    Name="NutHuyKhoanh", Size=UDim2.new(0,52,0,24),
+    Position=UDim2.new(1,-58,0.5,-12),
+    BackgroundColor3=Color3.fromRGB(178,62,62),
+    TextColor3=Color3.fromRGB(255,255,255),
+    Font=Enum.Font.GothamBold, TextSize=11,
+    Text="Huỷ", ZIndex=17,
+}, calBanner)
+create("UICorner",{CornerRadius=UDim.new(0,6)},calCancelBtn)
+
 -- ============================================================
--- NÚT TRÒN NỔI (KÉO ĐƯỢC)
+-- NÚT TRÒN NỔI (KÉO ĐƯỢC, TRÁNH TAI THỎ IPHONE 12 PRO MAX)
 -- ============================================================
 local openBtn = create("TextButton",{
     Name="NutMoMenu",
-    Size=UDim2.new(0,52,0,52),
-    Position=UDim2.new(0, 16, 0.35, 0),
+    Size=UDim2.new(0,48,0,48),
+    Position=UDim2.new(0, 56, 0.42, 0),
     BackgroundColor3=Color3.fromRGB(24,27,36),
     TextColor3=Color3.fromRGB(242,245,252),
-    Font=Enum.Font.GothamBold, TextSize=22,
+    Font=Enum.Font.GothamBold, TextSize=21,
     Text="♟",
     AutoButtonColor=true, ZIndex=8,
 }, screenGui)
@@ -824,39 +939,43 @@ create("UICorner",{CornerRadius=UDim.new(1,0)},openBtn)
 create("UIStroke",{Color=Color3.fromRGB(82,130,235),Thickness=1.6},openBtn)
 
 -- ============================================================
--- MENU NHỎ GỌN
+-- MENU NHỎ GỌN (242x312 — vừa khít iPhone 12 Pro Max ngang/dọc)
 -- ============================================================
+local PANEL_W, PANEL_H = 242, 312
+local POPUP_W, POPUP_H = 264, 146
+
 local panel = create("Frame",{
     Name="KhungMenu",
-    Size=UDim2.new(0,240,0,356),
-    Position=UDim2.new(0.5,-120,0.5,-178),
+    Size=UDim2.new(0,PANEL_W,0,PANEL_H),
+    Position=UDim2.new(0,56,0,54),
     BackgroundColor3=Color3.fromRGB(20,22,30),
     Visible=false, Active=true, ZIndex=8,
 }, screenGui)
-create("UICorner",{CornerRadius=UDim.new(0,12)},panel)
+create("UICorner",{CornerRadius=UDim.new(0,11)},panel)
 create("UIStroke",{Color=Color3.fromRGB(72,82,110),Thickness=1.2},panel)
+local panelScale = create("UIScale",{ Scale = 1 }, panel)
 
 local header = create("Frame",{
-    Name="ThanhTieuDe", Size=UDim2.new(1,0,0,34),
+    Name="ThanhTieuDe", Size=UDim2.new(1,0,0,28),
     BackgroundColor3=Color3.fromRGB(29,33,45),
     BorderSizePixel=0, Active=true,
 }, panel)
-create("UICorner",{CornerRadius=UDim.new(0,12)},header)
+create("UICorner",{CornerRadius=UDim.new(0,11)},header)
 create("Frame",{
-    Size=UDim2.new(1,0,0,10), Position=UDim2.new(0,0,1,-10),
+    Size=UDim2.new(1,0,0,9), Position=UDim2.new(0,0,1,-9),
     BackgroundColor3=Color3.fromRGB(29,33,45), BorderSizePixel=0,
 }, header)
 create("TextLabel",{
-    Size=UDim2.new(1,-70,1,0), Position=UDim2.new(0,10,0,0),
-    BackgroundTransparency=1, Text="ngphu hub v9",
+    Size=UDim2.new(1,-42,1,0), Position=UDim2.new(0,10,0,0),
+    BackgroundTransparency=1, Text="ngphu hub v10",
     TextColor3=Color3.fromRGB(245,247,255),
     TextXAlignment=Enum.TextXAlignment.Left,
-    Font=Enum.Font.GothamBold, TextSize=14,
+    Font=Enum.Font.GothamBold, TextSize=13,
 }, header)
 
 local closeBtn = create("TextButton",{
     Name="NutDong", Size=UDim2.new(0,22,0,22),
-    Position=UDim2.new(1,-28,0.5,-11),
+    Position=UDim2.new(1,-26,0.5,-11),
     BackgroundColor3=Color3.fromRGB(48,53,70),
     TextColor3=Color3.fromRGB(235,238,246),
     Font=Enum.Font.GothamBold, TextSize=12, Text="−",
@@ -864,27 +983,27 @@ local closeBtn = create("TextButton",{
 create("UICorner",{CornerRadius=UDim.new(0,6)},closeBtn)
 
 local toggleHintBtn = create("TextButton",{
-    Name="NutBatTatGoiY", Size=UDim2.new(1,-16,0,30),
-    Position=UDim2.new(0,8,0,42),
+    Name="NutBatTatGoiY", Size=UDim2.new(1,-16,0,26),
+    Position=UDim2.new(0,8,0,34),
     BackgroundColor3=Color3.fromRGB(64,69,86),
     TextColor3=Color3.fromRGB(255,255,255),
-    Font=Enum.Font.GothamBold, TextSize=12,
+    Font=Enum.Font.GothamBold, TextSize=11,
     Text="Gợi ý: TẮT",
 }, panel)
 create("UICorner",{CornerRadius=UDim.new(0,7)},toggleHintBtn)
 
 local autoDetectBtn = create("TextButton",{
-    Name="NutTuDong", Size=UDim2.new(1,-16,0,24),
-    Position=UDim2.new(0,8,0,76),
+    Name="NutTuDong", Size=UDim2.new(1,-16,0,22),
+    Position=UDim2.new(0,8,0,64),
     BackgroundColor3=Color3.fromRGB(42,152,94),
     TextColor3=Color3.fromRGB(255,255,255),
-    Font=Enum.Font.GothamSemibold, TextSize=11,
-    Text="Tự động đọc bàn: BẬT",
+    Font=Enum.Font.GothamSemibold, TextSize=10,
+    Text="Đọc lại vùng khoanh: BẬT",
 }, panel)
 create("UICorner",{CornerRadius=UDim.new(0,6)},autoDetectBtn)
 
 create("TextLabel",{
-    Size=UDim2.new(1,-16,0,14), Position=UDim2.new(0,8,0,104),
+    Size=UDim2.new(1,-16,0,12), Position=UDim2.new(0,8,0,90),
     BackgroundTransparency=1, Text="Độ sâu:",
     TextColor3=Color3.fromRGB(188,195,215),
     TextXAlignment=Enum.TextXAlignment.Left,
@@ -892,7 +1011,7 @@ create("TextLabel",{
 }, panel)
 
 local depthFrame = create("Frame",{
-    Size=UDim2.new(1,-16,0,24), Position=UDim2.new(0,8,0,120),
+    Size=UDim2.new(1,-16,0,22), Position=UDim2.new(0,8,0,103),
     BackgroundTransparency=1,
 }, panel)
 create("UIListLayout",{
@@ -920,8 +1039,8 @@ local function refreshDepthButtons()
 end
 
 local fenBox = create("TextBox",{
-    Name="ONhapFEN", Size=UDim2.new(1,-16,0,26),
-    Position=UDim2.new(0,8,0,150),
+    Name="ONhapFEN", Size=UDim2.new(1,-16,0,24),
+    Position=UDim2.new(0,8,0,129),
     BackgroundColor3=Color3.fromRGB(13,15,21),
     TextColor3=Color3.fromRGB(232,236,246),
     PlaceholderText="Dán FEN thủ công...",
@@ -936,8 +1055,8 @@ create("UIPadding",{PaddingLeft=UDim.new(0,6),PaddingRight=UDim.new(0,6)},fenBox
 create("UIStroke",{Color=Color3.fromRGB(58,65,86),Thickness=1},fenBox)
 
 local regionRow = create("Frame",{
-    Name="HangKhoanhVung", Size=UDim2.new(1,-16,0,26),
-    Position=UDim2.new(0,8,0,182),
+    Name="HangKhoanhVung", Size=UDim2.new(1,-16,0,28),
+    Position=UDim2.new(0,8,0,157),
     BackgroundTransparency=1,
 }, panel)
 create("UIListLayout",{
@@ -945,27 +1064,27 @@ create("UIListLayout",{
     Padding=UDim.new(0,4),
 }, regionRow)
 
-local autoRegionBtn = create("TextButton",{
-    Name="NutTuKhoanhVung", Size=UDim2.new(0.58,-2,1,0),
+local calibrateBtn = create("TextButton",{
+    Name="NutCalibrate", Size=UDim2.new(0.68,-2,1,0),
     BackgroundColor3=Color3.fromRGB(62,128,224),
     TextColor3=Color3.fromRGB(255,255,255),
-    Font=Enum.Font.GothamBold, TextSize=10,
-    Text="Tự khoanh vùng",
-}, regionRow)
-create("UICorner",{CornerRadius=UDim.new(0,6)},autoRegionBtn)
-
-local calibrateBtn = create("TextButton",{
-    Name="NutCalibrate", Size=UDim2.new(0.42,-2,1,0),
-    BackgroundColor3=Color3.fromRGB(52,60,82),
-    TextColor3=Color3.fromRGB(230,236,248),
-    Font=Enum.Font.GothamSemibold, TextSize=10,
-    Text="Khoanh tay",
+    Font=Enum.Font.GothamBold, TextSize=11,
+    Text="Khoanh tay bàn cờ",
 }, regionRow)
 create("UICorner",{CornerRadius=UDim.new(0,6)},calibrateBtn)
 
+local clearRegionBtn = create("TextButton",{
+    Name="NutXoaKhung", Size=UDim2.new(0.32,-2,1,0),
+    BackgroundColor3=Color3.fromRGB(52,60,82),
+    TextColor3=Color3.fromRGB(230,236,248),
+    Font=Enum.Font.GothamSemibold, TextSize=10,
+    Text="Xoá khung",
+}, regionRow)
+create("UICorner",{CornerRadius=UDim.new(0,6)},clearRegionBtn)
+
 local analyzeBtn = create("TextButton",{
     Name="NutPhanTich", Size=UDim2.new(1,-16,0,26),
-    Position=UDim2.new(0,8,0,212),
+    Position=UDim2.new(0,8,0,189),
     BackgroundColor3=Color3.fromRGB(44,150,98),
     TextColor3=Color3.fromRGB(255,255,255),
     Font=Enum.Font.GothamBold, TextSize=11, Text="Phân tích FEN",
@@ -973,31 +1092,31 @@ local analyzeBtn = create("TextButton",{
 create("UICorner",{CornerRadius=UDim.new(0,6)},analyzeBtn)
 
 local resultBox = create("Frame",{
-    Name="KhungKetQua", Size=UDim2.new(1,-16,0,70),
-    Position=UDim2.new(0,8,0,244),
+    Name="KhungKetQua", Size=UDim2.new(1,-16,0,58),
+    Position=UDim2.new(0,8,0,219),
     BackgroundColor3=Color3.fromRGB(29,33,45),
 }, panel)
 create("UICorner",{CornerRadius=UDim.new(0,7)},resultBox)
 
 local bestMoveLabel = create("TextLabel",{
-    Size=UDim2.new(1,-10,0,24), Position=UDim2.new(0,6,0,4),
+    Size=UDim2.new(1,-10,0,20), Position=UDim2.new(0,6,0,3),
     BackgroundTransparency=1, Text="Gợi ý: —",
     TextColor3=Color3.fromRGB(140,232,178),
     TextXAlignment=Enum.TextXAlignment.Left,
-    Font=Enum.Font.GothamBold, TextSize=14,
+    Font=Enum.Font.GothamBold, TextSize=13,
 }, resultBox)
 
 local detailLabel = create("TextLabel",{
-    Size=UDim2.new(1,-10,0,20), Position=UDim2.new(0,6,0,28),
-    BackgroundTransparency=1, Text="Bật gợi ý để bắt đầu",
+    Size=UDim2.new(1,-10,0,18), Position=UDim2.new(0,6,0,23),
+    BackgroundTransparency=1, Text="Bấm 'Khoanh tay' để chọn bàn cờ",
     TextColor3=Color3.fromRGB(205,212,230),
     TextXAlignment=Enum.TextXAlignment.Left,
     TextWrapped=true,
-    Font=Enum.Font.Gotham, TextSize=10,
+    Font=Enum.Font.Gotham, TextSize=9,
 }, resultBox)
 
 local statsLabel = create("TextLabel",{
-    Size=UDim2.new(1,-10,0,16), Position=UDim2.new(0,6,0,50),
+    Size=UDim2.new(1,-10,0,14), Position=UDim2.new(0,6,0,41),
     BackgroundTransparency=1, Text="",
     TextColor3=Color3.fromRGB(148,158,182),
     TextXAlignment=Enum.TextXAlignment.Left,
@@ -1005,30 +1124,31 @@ local statsLabel = create("TextLabel",{
 }, resultBox)
 
 local debugBtn = create("TextButton",{
-    Name="NutDebug", Size=UDim2.new(1,-16,0,26),
-    Position=UDim2.new(0,8,0,320),
+    Name="NutDebug", Size=UDim2.new(1,-16,0,23),
+    Position=UDim2.new(0,8,0,281),
     BackgroundColor3=Color3.fromRGB(42,47,63),
     TextColor3=Color3.fromRGB(208,215,232),
     Font=Enum.Font.GothamSemibold, TextSize=10,
-    Text="Quét FEN trong game (debug)",
+    Text="Quét FEN & tọa độ (debug)",
 }, panel)
 create("UICorner",{CornerRadius=UDim.new(0,6)},debugBtn)
 
 -- ============================================================
--- MENU NHỎ HIỂN THỊ MÃ FEN SAU KHI CHỌN VÙNG (COPY / DÁN PHÂN TÍCH)
+-- MENU NHỎ HIỂN THỊ MÃ FEN SAU KHI KHOANH TAY (COPY / DÁN PHÂN TÍCH)
 -- ============================================================
 local fenPopup = create("Frame",{
     Name="KhungMaFEN",
-    Size=UDim2.new(0,272,0,152),
-    Position=UDim2.new(0,16,0.5,-76),
+    Size=UDim2.new(0,POPUP_W,0,POPUP_H),
+    Position=UDim2.new(0,56,0.5,-73),
     BackgroundColor3=Color3.fromRGB(20,22,30),
     Visible=false, Active=true, ZIndex=12,
 }, screenGui)
 create("UICorner",{CornerRadius=UDim.new(0,10)},fenPopup)
 create("UIStroke",{Color=Color3.fromRGB(82,130,235),Thickness=1.4},fenPopup)
+local popupScale = create("UIScale",{ Scale = 1 }, fenPopup)
 
 local fenPopupHeader = create("Frame",{
-    Name="ThanhTieuDeFEN", Size=UDim2.new(1,0,0,28),
+    Name="ThanhTieuDeFEN", Size=UDim2.new(1,0,0,26),
     BackgroundColor3=Color3.fromRGB(29,33,45),
     BorderSizePixel=0, Active=true, ZIndex=13,
 }, fenPopup)
@@ -1038,11 +1158,11 @@ create("Frame",{
     BackgroundColor3=Color3.fromRGB(29,33,45), BorderSizePixel=0, ZIndex=13,
 }, fenPopupHeader)
 create("TextLabel",{
-    Size=UDim2.new(1,-36,1,0), Position=UDim2.new(0,10,0,0),
-    BackgroundTransparency=1, Text="Mã FEN vùng đã chọn",
+    Size=UDim2.new(1,-34,1,0), Position=UDim2.new(0,10,0,0),
+    BackgroundTransparency=1, Text="Mã FEN vùng khoanh tay",
     TextColor3=Color3.fromRGB(242,245,255),
     TextXAlignment=Enum.TextXAlignment.Left,
-    Font=Enum.Font.GothamBold, TextSize=12, ZIndex=14,
+    Font=Enum.Font.GothamBold, TextSize=11, ZIndex=14,
 }, fenPopupHeader)
 
 local fenPopupCloseBtn = create("TextButton",{
@@ -1056,7 +1176,7 @@ create("UICorner",{CornerRadius=UDim.new(0,5)},fenPopupCloseBtn)
 
 local fenPopupStatus = create("TextLabel",{
     Name="TrangThaiFEN",
-    Size=UDim2.new(1,-16,0,26), Position=UDim2.new(0,8,0,32),
+    Size=UDim2.new(1,-16,0,24), Position=UDim2.new(0,8,0,30),
     BackgroundTransparency=1, Text="Đang đọc vùng bàn cờ...",
     TextColor3=Color3.fromRGB(205,212,230),
     TextXAlignment=Enum.TextXAlignment.Left,
@@ -1066,7 +1186,7 @@ local fenPopupStatus = create("TextLabel",{
 
 local fenPopupBox = create("TextBox",{
     Name="OMaFEN",
-    Size=UDim2.new(1,-16,0,48), Position=UDim2.new(0,8,0,60),
+    Size=UDim2.new(1,-16,0,46), Position=UDim2.new(0,8,0,56),
     BackgroundColor3=Color3.fromRGB(13,15,21),
     TextColor3=Color3.fromRGB(170,235,195),
     PlaceholderText="Chưa có mã FEN — bấm Đọc lại hoặc nhập tay...",
@@ -1085,7 +1205,7 @@ create("UIPadding",{
 create("UIStroke",{Color=Color3.fromRGB(58,65,86),Thickness=1},fenPopupBox)
 
 local fenPopupBtns = create("Frame",{
-    Size=UDim2.new(1,-16,0,28), Position=UDim2.new(0,8,0,116),
+    Size=UDim2.new(1,-16,0,28), Position=UDim2.new(0,8,0,110),
     BackgroundTransparency=1, ZIndex=13,
 }, fenPopup)
 create("UIListLayout",{
@@ -1120,10 +1240,50 @@ local fenRefreshBtn = create("TextButton",{
 }, fenPopupBtns)
 create("UICorner",{CornerRadius=UDim.new(0,6)},fenRefreshBtn)
 
+-- Căn chỉnh kích thước & vị trí ban đầu theo vùng an toàn iPhone 12 Pro Max
+local function clampFrameToSafe(frame)
+    local sb = getSafeBounds()
+    local origin = getScreenOrigin()
+    local absPos = frame.AbsolutePosition
+    local absSz = frame.AbsoluteSize
+    local lx = absPos.X - origin.X
+    local ly = absPos.Y - origin.Y
+    local nx = math.max(sb.minX, math.min(math.max(sb.minX, sb.maxX - absSz.X), lx))
+    local ny = math.max(sb.minY, math.min(math.max(sb.minY, sb.maxY - absSz.Y), ly))
+    frame.Position = UDim2.new(0, math.floor(nx + 0.5), 0, math.floor(ny + 0.5))
+end
+
+local function applyResponsiveLayout(resetPositions)
+    local sb = getSafeBounds()
+    local pFit = math.min(1, (sb.h - 4) / PANEL_H, (sb.w - 4) / PANEL_W)
+    panelScale.Scale = math.max(0.72, pFit)
+    local fFit = math.min(1, (sb.h - 8) / POPUP_H, (sb.w - 8) / POPUP_W)
+    popupScale.Scale = math.max(0.78, fFit)
+
+    local bw = math.min(310, math.floor(sb.w - 8))
+    calBanner.Size = UDim2.new(0, bw, 0, 34)
+    calBanner.Position = UDim2.new(0, math.floor(sb.minX + (sb.w - bw) * 0.5), 0, math.floor(sb.minY + 4))
+
+    if resetPositions then
+        local pw = PANEL_W * panelScale.Scale
+        local ph = PANEL_H * panelScale.Scale
+        openBtn.Position = UDim2.new(0, math.floor(sb.minX + 4), 0, math.floor(sb.minY + (sb.h - 48) * 0.42))
+        panel.Position = UDim2.new(0, math.floor(sb.minX + (sb.w - pw) * 0.5), 0, math.floor(sb.minY + (sb.h - ph) * 0.5))
+        local fw = POPUP_W * popupScale.Scale
+        local fh = POPUP_H * popupScale.Scale
+        fenPopup.Position = UDim2.new(0, math.floor(sb.minX + (sb.w - fw) * 0.5), 0, math.floor(sb.minY + (sb.h - fh) * 0.5))
+    else
+        clampFrameToSafe(openBtn)
+        clampFrameToSafe(panel)
+        clampFrameToSafe(fenPopup)
+    end
+end
+
 -- Khai báo trước để depth buttons có thể gọi lại phân tích
 local lastValidFEN = nil
 local lastValidSource = nil
 local doHintFromFEN
+local calibrating = false
 
 for _,opt in ipairs(depthOptions) do
     local btn = create("TextButton",{
@@ -1146,29 +1306,32 @@ end
 refreshDepthButtons()
 
 -- ============================================================
--- PHẦN 3: KÉO DI CHUYỂN (dùng AbsolutePosition, không bị nhảy)
+-- PHẦN 3: KÉO DI CHUYỂN (trừ gốc screenGui, không nhảy khi có tai thỏ/TopBar)
 -- ============================================================
 local function makeDraggable(frame, dragHandle, onTap)
-    local dragging, dragStart, startAbsPos, moved = false, nil, nil, false
+    local dragging, dragStart, startLocalPos, moved = false, nil, nil, false
     dragHandle.InputBegan:Connect(function(input)
+        if calibrating then return end
         if input.UserInputType==Enum.UserInputType.MouseButton1 or input.UserInputType==Enum.UserInputType.Touch then
             dragging = true
             moved = false
             dragStart = input.Position
-            startAbsPos = frame.AbsolutePosition
+            local origin = getScreenOrigin()
+            local absPos = frame.AbsolutePosition
+            startLocalPos = Vector2.new(absPos.X - origin.X, absPos.Y - origin.Y)
         end
     end)
     UserInputService.InputChanged:Connect(function(input)
-        if not dragging or not startAbsPos then return end
+        if not dragging or not startLocalPos then return end
+        if calibrating then dragging = false return end
         if input.UserInputType==Enum.UserInputType.MouseMovement or input.UserInputType==Enum.UserInputType.Touch then
             local d = input.Position - dragStart
-            if math.abs(d.X) > 3 or math.abs(d.Y) > 3 then moved = true end
-            local cam = workspace.CurrentCamera
-            local vp = cam and cam.ViewportSize or Vector2.new(1280, 720)
+            if math.abs(d.X) > 4 or math.abs(d.Y) > 4 then moved = true end
+            local sb = getSafeBounds()
             local size = frame.AbsoluteSize
-            local newX = math.max(0, math.min(vp.X - size.X, startAbsPos.X + d.X))
-            local newY = math.max(0, math.min(vp.Y - size.Y, startAbsPos.Y + d.Y))
-            frame.Position = UDim2.new(0, newX, 0, newY)
+            local newX = math.max(sb.minX, math.min(math.max(sb.minX, sb.maxX - size.X), startLocalPos.X + d.X))
+            local newY = math.max(sb.minY, math.min(math.max(sb.minY, sb.maxY - size.Y), startLocalPos.Y + d.Y))
+            frame.Position = UDim2.new(0, math.floor(newX + 0.5), 0, math.floor(newY + 0.5))
         end
     end)
     UserInputService.InputEnded:Connect(function(input)
@@ -1182,6 +1345,7 @@ end
 makeDraggable(panel, header, nil)
 makeDraggable(fenPopup, fenPopupHeader, nil)
 makeDraggable(openBtn, openBtn, function()
+    applyResponsiveLayout(false)
     panel.Visible = true
     openBtn.Visible = false
 end)
@@ -1195,8 +1359,28 @@ closeBtn.MouseButton1Click:Connect(function()
     openBtn.Visible = true
 end)
 
+-- Áp dụng bố cục sau 1 frame để AbsoluteSize/AbsolutePosition chính xác 100% trên iPhone
+task.defer(function()
+    if screenGui and screenGui.Parent then
+        applyResponsiveLayout(true)
+    end
+end)
+pcall(function()
+    screenGui:GetPropertyChangedSignal("AbsoluteSize"):Connect(function()
+        applyResponsiveLayout(false)
+    end)
+end)
+pcall(function()
+    local cam = workspace and workspace.CurrentCamera
+    if cam then
+        cam:GetPropertyChangedSignal("ViewportSize"):Connect(function()
+            applyResponsiveLayout(false)
+        end)
+    end
+end)
+
 -- ============================================================
--- PHẦN 4: ĐỌC BÀN CỜ ĐA TẦNG (Game FEN -> Tự khoanh vùng GUI 64 ô -> Vùng chọn -> OCR)
+-- PHẦN 4: ĐỌC BÀN CỜ ĐA TẦNG (Game FEN -> GUI / SpriteLearner trong vùng khoanh tay -> OCR)
 -- ============================================================
 local function isOwnGui(inst)
     if not inst then return false end
@@ -1216,15 +1400,6 @@ local function isInstanceVisible(inst)
     return true
 end
 
-local function getGuiInset()
-    local ok, tl = pcall(function()
-        local a = GuiService:GetGuiInset()
-        return a
-    end)
-    if ok and tl then return tl end
-    return Vector2.new(0, 0)
-end
-
 local function getOwnerScreenGui(inst)
     local cur = inst
     while cur do
@@ -1234,21 +1409,17 @@ local function getOwnerScreenGui(inst)
     return nil
 end
 
--- Chuyển AbsolutePosition của bất kỳ GuiObject nào sang hệ tọa độ screenGui (IgnoreGuiInset = true)
+-- Chuyển AbsolutePosition (CoreUISafeInsets) của bất kỳ GuiObject nào sang tọa độ local của screenGui
 local function toScreenPos(guiObj)
     local pos = guiObj.AbsolutePosition
-    local sg = getOwnerScreenGui(guiObj)
-    if sg and not sg.IgnoreGuiInset then
-        local inset = getGuiInset()
-        return Vector2.new(pos.X + inset.X, pos.Y + inset.Y)
-    end
-    return Vector2.new(pos.X, pos.Y)
+    local origin = getScreenOrigin()
+    return Vector2.new(pos.X - origin.X, pos.Y - origin.Y)
 end
 
--- Chuyển UserInputService input.Position sang hệ tọa độ screenGui (IgnoreGuiInset = true)
+-- Chuyển UserInputService input.Position (CoreUISafeInsets) sang tọa độ local của screenGui
 local function inputToScreenPos(pos)
-    local inset = getGuiInset()
-    return Vector2.new(pos.X + inset.X, pos.Y + inset.Y)
+    local origin = getScreenOrigin()
+    return Vector2.new(pos.X - origin.X, pos.Y - origin.Y)
 end
 
 local function getScanContainers()
@@ -2038,89 +2209,7 @@ local function collectGridSquares(container)
     return nil
 end
 
-local function scoreBoardContainer(sqInfo)
-    local score = 0
-    if sqInfo.named then score = score + 60 end
-    score = score + (sqInfo.checkerScore or 0) * 45
-    local rect = sqInfo.rect
-    local minDim = math.min(rect.w, rect.h)
-    if minDim >= 220 then score = score + 18
-    elseif minDim >= 150 then score = score + 10 end
-    local aspect = rect.w / math.max(1, rect.h)
-    if aspect >= 0.92 and aspect <= 1.08 then score = score + 20 end
-
-    local cur = sqInfo.container
-    for depth = 1, 3 do
-        if not cur then break end
-        local nl = cur.Name:lower()
-        if nl:find("chess") or nl:find("board") or nl:find("banco") then
-            score = score + 25
-            break
-        end
-        if nl:find("preview") or nl:find("shop") or nl:find("skin") or nl:find("thumb") then
-            score = score - 25
-        end
-        cur = cur.Parent
-    end
-
-    -- Tránh chọn khung cuộn hoặc mini-grid
-    cur = sqInfo.container.Parent
-    while cur do
-        if cur:IsA("ScrollingFrame") then score = score - 20 break end
-        cur = cur.Parent
-    end
-    return score
-end
-
--- Tự động quét & khoanh vùng bàn cờ 2D GUI trong PlayerGui
-local function autoDetectGuiBoard(forceScan)
-    local pgui = localPlayer and localPlayer:FindFirstChild("PlayerGui")
-    if not pgui then return nil end
-
-    local now = os.clock()
-    if (not forceScan) and GuiBoard.cachedInfo then
-        local c = GuiBoard.cachedInfo.container
-        local okP, parent = pcall(function() return c and c.Parent end)
-        if okP and parent and (not isOwnGui(c)) and isInstanceVisible(c) then
-            local refreshed = collectGridSquares(c)
-            if refreshed then
-                GuiBoard.cachedInfo = refreshed
-                return refreshed
-            end
-        end
-        GuiBoard.cachedInfo = nil
-    end
-
-    if (not forceScan) and (now - GuiBoard.lastFullScan) < 2.0 then
-        return nil
-    end
-    GuiBoard.lastFullScan = now
-
-    local okD, descs = pcall(function() return pgui:GetDescendants() end)
-    if not okD or type(descs) ~= "table" then return nil end
-
-    local bestInfo, bestScore = nil, -math.huge
-    for _, d in ipairs(descs) do
-        if not isOwnGui(d) and d:IsA("GuiObject") and isInstanceVisible(d) then
-            local sz = d.AbsoluteSize
-            if sz.X >= 120 and sz.Y >= 120 then
-                local sqInfo = collectGridSquares(d)
-                if sqInfo then
-                    local sc = scoreBoardContainer(sqInfo)
-                    if sc > bestScore then
-                        bestScore = sc
-                        bestInfo = sqInfo
-                    end
-                end
-            end
-        end
-    end
-
-    if bestInfo then
-        GuiBoard.cachedInfo = bestInfo
-    end
-    return bestInfo
-end
+-- (Đã xoá tự động khoanh vùng — chỉ đọc GUI/SpriteLearner bên trong vùng khoanh tay OCR.boardRect)
 
 -- Phát hiện bàn cờ có đang bị lật (góc nhìn Đen) dựa trên nhãn 1..8 / a..h, phân bố quân và màu người chơi
 local function detectBoardFlip(rect, rawGrid, myColor)
@@ -2737,22 +2826,7 @@ local function extractBoardFromInfo(sqInfo)
     return nil, "Đã khoanh bàn 64 ô nhưng chưa nhận diện được quân cờ (bấm Debug F9 để xem chi tiết)", nil
 end
 
-local function readBoardFromGui(forceScan)
-    local info = autoDetectGuiBoard(forceScan)
-    if not info then
-        GuiBoard.lastError = "Không tìm thấy bàn cờ 64 ô trong PlayerGui"
-        return nil, GuiBoard.lastError, nil
-    end
-    local fen, err, summary = extractBoardFromInfo(info)
-    if not fen then
-        GuiBoard.lastError = err
-        return nil, err, nil
-    end
-    GuiBoard.lastError = nil
-    return fen, nil, summary
-end
-
--- Đọc quân cờ GUI trong vùng chữ nhật rect={x,y,w,h} (hỗ trợ cả metadata lẫn SpriteLearner!)
+-- Đọc quân cờ GUI trong vùng chữ nhật rect={x,y,w,h} người dùng khoanh tay (hỗ trợ cả metadata lẫn SpriteLearner!)
 -- Trả về: (validFen, err, draftFen, summary)
 local function readBoardFromGuiRect(rect)
     if not rect or rect.w < 40 or rect.h < 40 then
@@ -2764,7 +2838,7 @@ local function readBoardFromGuiRect(rect)
     if not okD or type(descs) ~= "table" then return nil, "Không đọc được PlayerGui", nil, nil end
 
     local bestErr = nil
-    -- 1. Ưu tiên container 64 ô trùng vùng đã chọn
+    -- 1. Ưu tiên container 64 ô nằm trùng vùng khoanh tay để đọc chính xác mặt quân
     local bestInfo, bestOverlap = nil, 0
     for _, d in ipairs(descs) do
         if not isOwnGui(d) and d:IsA("GuiObject") and isInstanceVisible(d) then
@@ -2789,6 +2863,8 @@ local function readBoardFromGuiRect(rect)
         local fen, err, summary = extractBoardFromInfo(bestInfo)
         if fen then
             GuiBoard.cachedInfo = bestInfo
+            -- Giữ nguyên khung rect người dùng vừa khoanh tay (không tự nhảy khung)
+            if summary then summary.rect = rect end
             return fen, nil, nil, summary
         end
         bestErr = err
@@ -2888,11 +2964,9 @@ local function readBoardFromGuiRect(rect)
     return draftFen, nil, nil, summary
 end
 
--- ---------- TẦNG 3: OCR PIXEL (chỉ dùng khi executor hỗ trợ) ----------
+-- ---------- TẦNG 3: OCR PIXEL (chỉ dùng khi executor hỗ trợ & đã khoanh tay) ----------
 local OCR = {
     boardRect = nil,
-    autoRect = nil,
-    lastAutoDetect = 0,
     lastBoardFlipped = false,
 }
 
@@ -2915,44 +2989,6 @@ end
 
 local function luminance(c)
     return 0.299*c.R + 0.587*c.G + 0.114*c.B
-end
-
-local function autoDetectBoardRect()
-    if not hasPixelAPI() then return nil end
-    local now = os.clock()
-    if OCR.autoRect and (now - OCR.lastAutoDetect) < 3.0 then return OCR.autoRect end
-    if (now - OCR.lastAutoDetect) < 3.0 then return nil end
-    OCR.lastAutoDetect = now
-
-    local cam = workspace.CurrentCamera
-    if not cam then return nil end
-    local vp = cam.ViewportSize
-    local W, H = vp.X, vp.Y
-    local minX, minY, maxX, maxY = math.huge, math.huge, -math.huge, -math.huge
-    local step = math.max(6, math.floor(math.min(W, H) / 100))
-    for y = 0, H - 1, step do
-        for x = 0, W - 1, step do
-            local c = getPixel(x, y)
-            if c then
-                local r, g, b = c.R, c.G, c.B
-                local isLight = (r > 0.78 and g > 0.65 and b > 0.5 and r > b)
-                local isDark  = (r > 0.45 and r < 0.85 and r > g + 0.1 and r > b + 0.1)
-                if isLight or isDark then
-                    if x < minX then minX = x end
-                    if y < minY then minY = y end
-                    if x > maxX then maxX = x end
-                    if y > maxY then maxY = y end
-                end
-            end
-        end
-    end
-    if minX == math.huge then return nil end
-    local w, h = maxX - minX, maxY - minY
-    if w < 80 or h < 80 then return nil end
-    local side = math.min(w, h)
-    local cx = (minX + maxX) / 2
-    local cy = (minY + maxY) / 2
-    return { x = cx - side/2, y = cy - side/2, w = side, h = side }
 end
 
 local function readCell(cx, cy, cellSize)
@@ -2994,9 +3030,8 @@ end
 
 local function readBoardFromOCR()
     if not hasPixelAPI() then return nil, "Executor không hỗ trợ getpixelcolor", nil end
-    local rect = OCR.boardRect or autoDetectBoardRect()
-    if rect and not OCR.boardRect then OCR.autoRect = rect end
-    if not rect then return nil, "Không tìm thấy vùng bàn cờ OCR", nil end
+    local rect = OCR.boardRect
+    if not rect then return nil, "Chưa khoanh tay bàn cờ", nil end
 
     local cellW = rect.w / 8
     local cellH = rect.h / 8
@@ -3031,7 +3066,7 @@ local function readBoardFromOCR()
 end
 
 local function boardSignature()
-    local rect = OCR.boardRect or OCR.autoRect
+    local rect = OCR.boardRect
     if not rect or not hasPixelAPI() then return nil end
     local sig = {}
     for rankIdx = 1, 8 do
@@ -3047,62 +3082,63 @@ local function boardSignature()
     return table.concat(sig, "|")
 end
 
--- Quét tổng hợp theo thứ tự ưu tiên:
+-- Quét tổng hợp theo thứ tự ưu tiên (CHỈ khoanh tay, không tự khoanh):
 -- 1) Game FEN thật (đã kiểm định strict)
--- 2) Tự khoanh vùng GUI 64 ô
--- 3) Vùng chọn thủ công (chỉ nhận khi qua kiểm định chống nhiễu!)
--- 4) Pixel OCR (nếu executor hỗ trợ)
+-- 2) Đọc GUI / SpriteLearner trong đúng vùng khoanh tay OCR.boardRect
+-- 3) Pixel OCR trong OCR.boardRect (nếu executor hỗ trợ)
 local lastOCRSignature = nil
 local function detectBestBoardFEN(forceScan)
     local fen = findGameFEN(forceScan)
     if fen then
-        local autoInfo = GuiBoard.cachedInfo or autoDetectGuiBoard(false)
-        if autoInfo and autoInfo.rect then
-            OCR.autoRect = autoInfo.rect
-            OCR.lastBoardFlipped = autoInfo.isVisualFlipped == true
-        end
-        return fen, "Game", nil, { rect = OCR.autoRect, isFlipped = OCR.lastBoardFlipped }
+        return fen, "Game", nil, { rect = OCR.boardRect, isFlipped = OCR.lastBoardFlipped }
     end
 
-    local guiFen, guiErr, guiSummary = readBoardFromGui(forceScan)
-    if guiFen and guiSummary then
-        OCR.autoRect = guiSummary.rect
-        OCR.lastBoardFlipped = guiSummary.isFlipped == true
-        return guiFen, "Tự khoanh GUI", nil, guiSummary
-    end
-
+    local guiErr = nil
     if OCR.boardRect then
         local rectFen, rectErr, _, rectSummary = readBoardFromGuiRect(OCR.boardRect)
         if rectFen and rectSummary then
             OCR.lastBoardFlipped = rectSummary.isFlipped == true
-            return rectFen, "GUI vùng chọn", nil, rectSummary
+            rectSummary.rect = OCR.boardRect
+            return rectFen, "Vùng khoanh tay", nil, rectSummary
         end
-        guiErr = rectErr or guiErr
+        guiErr = rectErr
+    else
+        return nil, nil, "Chưa khoanh tay bàn cờ — bấm 'Khoanh tay'", nil
     end
 
-    if hasPixelAPI() then
-        local rect = OCR.boardRect or OCR.autoRect
-        local sig = rect and boardSignature() or nil
-        if forceScan or (not rect) or (sig and sig ~= lastOCRSignature) then
+    if hasPixelAPI() and OCR.boardRect then
+        local sig = boardSignature()
+        if forceScan or (sig and sig ~= lastOCRSignature) then
             if sig then lastOCRSignature = sig end
             local ocrFen, ocrErr = readBoardFromOCR()
             if ocrFen then
-                return ocrFen, "OCR", nil, { rect = OCR.boardRect or OCR.autoRect, isFlipped = OCR.lastBoardFlipped }
+                return ocrFen, "OCR", nil, { rect = OCR.boardRect, isFlipped = OCR.lastBoardFlipped }
             end
             return nil, nil, ocrErr or guiErr, nil
         end
     end
 
-    return nil, nil, guiErr or "Không tìm thấy bàn cờ hợp lệ", nil
+    return nil, nil, guiErr or "Chưa đọc được quân trong vùng khoanh tay", nil
 end
 
 -- ---------- CÔNG CỤ DEBUG (F9 CONSOLE) ----------
 local function debugScanGame()
     local inset = getGuiInset()
-    print("=== [ngphu hub v9] QUÉT BÀN CỜ & TỰ HỌC ẢNH QUÂN ===")
-    print(string.format("GuiInset: (%d, %d) | getpixelcolor: %s | SpriteLearner: %d/12 loại",
-        math.floor(inset.X), math.floor(inset.Y),
-        hasPixelAPI() and "CÓ" or "KHÔNG (mobile/Delta thường không có)",
+    local origin = getScreenOrigin()
+    local vp = getFullScreenSize()
+    local cam = workspace and workspace.CurrentCamera
+    local camVp = cam and cam.ViewportSize or Vector2.new(0, 0)
+    local sb = getSafeBounds()
+    print("=== [ngphu hub v10] QUÉT FEN & KIỂM TRA TỌA ĐỘ IPHONE 12 PRM ===")
+    print(string.format("FullScreen=(%d,%d) | CamViewport=(%d,%d) | Origin=(%d,%d) | GuiInset=(%d,%d)",
+        math.floor(vp.X), math.floor(vp.Y),
+        math.floor(camVp.X), math.floor(camVp.Y),
+        math.floor(origin.X), math.floor(origin.Y),
+        math.floor(inset.X), math.floor(inset.Y)))
+    print(string.format("SafeBounds=(%d,%d -> %d,%d | %dx%d) | PanelScale=%.2f | getpixelcolor=%s | SpriteLearner=%d/12",
+        math.floor(sb.minX), math.floor(sb.minY), math.floor(sb.maxX), math.floor(sb.maxY),
+        math.floor(sb.w), math.floor(sb.h), panelScale.Scale,
+        hasPixelAPI() and "CÓ" or "KHÔNG",
         SpriteLearner.learnedCount or 0))
 
     local validCount, rejectedCount = 0, 0
@@ -3150,51 +3186,20 @@ local function debugScanGame()
         end
     end
 
-    local info = autoDetectGuiBoard(true)
-    local targetRect = (info and info.rect) or OCR.boardRect or OCR.autoRect
-    if info then
-        local r = info.rect
-        local sg = getOwnerScreenGui(info.container)
-        print(string.format("[TỰ KHOANH VÙNG] %s | layout=%s | rect=(%d,%d %dx%d) | checker=%.2f | named=%s | IgnoreGuiInset=%s",
-            info.container:GetFullName(), tostring(info.layoutKind),
-            math.floor(r.x), math.floor(r.y), math.floor(r.w), math.floor(r.h),
-            info.checkerScore or 0, tostring(info.named),
-            sg and tostring(sg.IgnoreGuiInset) or "nil"))
-        local guiFen, guiErr, summary = extractBoardFromInfo(info)
-        if guiFen and summary then
-            print(string.format("[GUI BOARD] FEN=%s | %d quân (W:%d B:%d) | flipped=%s | src=%s",
-                guiFen, summary.pieceCount, summary.whiteCount, summary.blackCount, tostring(summary.isFlipped), tostring(summary.layoutKind)))
-        else
-            print("[GUI BOARD] CHƯA ĐỌC ĐƯỢC QUÂN:", tostring(guiErr))
-        end
-        for idx = 1, math.min(6, #info.tiles) do
-            local tile = info.tiles[idx]
-            local extra = {}
-            local okTD, tDescs = pcall(function() return tile:GetDescendants() end)
-            if okTD and type(tDescs) == "table" then
-                for j = 1, math.min(4, #tDescs) do
-                    local td = tDescs[j]
-                    local infoStr = td.ClassName .. ":" .. td.Name
-                    if td:IsA("ImageLabel") or td:IsA("ImageButton") then
-                        local okI, img = pcall(function() return td.Image end)
-                        if okI and img ~= "" then infoStr = infoStr .. "[" .. img:sub(1, 36) .. "]" end
-                    elseif td:IsA("TextLabel") or td:IsA("TextButton") then
-                        local okT, txt = pcall(function() return td.Text end)
-                        if okT and txt ~= "" then infoStr = infoStr .. "('" .. txt:sub(1, 16) .. "')" end
-                    end
-                    extra[#extra+1] = infoStr
-                end
-            end
-            print(string.format("  [Ô mẫu %d] %s:%s -> %s",
-                idx, tile.ClassName, tile.Name,
-                (#extra > 0) and table.concat(extra, ", ") or "(trống)"))
-        end
-    else
-        print("[TỰ KHOANH VÙNG] Không tìm thấy khung bàn cờ 64 ô trong PlayerGui")
-    end
-
+    local targetRect = OCR.boardRect
     if targetRect then
-        local _, kept, uniq, samples = collectSpriteGrid(targetRect, info and info.gridRows or nil)
+        print(string.format("[VÙNG KHOANH TAY] rect=(%d,%d %dx%d) | tỉ lệ W/H=%.3f",
+            math.floor(targetRect.x), math.floor(targetRect.y),
+            math.floor(targetRect.w), math.floor(targetRect.h),
+            targetRect.w / math.max(1, targetRect.h)))
+        local rf, rerr, _, rsum = readBoardFromGuiRect(targetRect)
+        if rf and rsum then
+            print(string.format("[GUI VÙNG CHỌN] FEN=%s | %d quân (W:%d B:%d) | flipped=%s | src=%s",
+                rf, rsum.pieceCount, rsum.whiteCount, rsum.blackCount, tostring(rsum.isFlipped), tostring(rsum.layoutKind)))
+        else
+            print("[GUI VÙNG CHỌN] CHƯA ĐỌC ĐƯỢC QUÂN:", tostring(rerr))
+        end
+        local _, kept, uniq, samples = collectSpriteGrid(targetRect, nil)
         print(string.format("[SPRITE SCAN] Giữ lại %d ô có ảnh | %d chữ ký riêng | đã học %d/12",
             kept or 0, uniq or 0, SpriteLearner.learnedCount or 0))
         if samples then
@@ -3204,6 +3209,8 @@ local function debugScanGame()
                     i, s.r, s.c, s.freq, math.floor(s.w), math.floor(s.h), s.parent, s.name, s.sig:sub(1, 70)))
             end
         end
+    else
+        print("[VÙNG KHOANH TAY] Chưa khoanh tay bàn cờ")
     end
 
     local turn, myColor = detectGuiTurn()
@@ -3230,16 +3237,25 @@ local function debugScanGame()
 end
 
 -- ============================================================
--- PHẦN 5: TỰ KHOANH VÙNG + CALIBRATE + TÔ SÁNG Ô + MENU MÃ FEN
+-- PHẦN 5: KHOANH TAY (CHẠM 2 GÓC / KÉO THẢ + LƯỚI 8x8) + TÔ SÁNG Ô + MENU MÃ FEN
 -- ============================================================
-local calibrating = false
 local calStep = 0
 local calStart = nil
 local calStartedAt = 0
+local calDragging = false
+local calDragInput = nil
 local calBox = nil
+local calStartDot = nil
+local calPrevPanelVisible = false
+local calPrevPopupVisible = false
 local lastPopupSource = nil
 local outlineHideToken = 0
 local activeHighlightCtx = nil -- { rect, isFlipped }
+local hintEnabled = false
+local autoDetectEnabled = true
+local searchToken = 0
+local lastHintUci = nil
+local lastFenProcessed = nil
 
 local function clearMoveHighlight()
     moveFromBox.Visible = false
@@ -3251,6 +3267,92 @@ local function hideBoardOutline()
     boardOutline.Visible = false
 end
 
+local function destroyCalVisuals()
+    if calBox then calBox:Destroy() calBox = nil end
+    if calStartDot then calStartDot:Destroy() calStartDot = nil end
+end
+
+local function finishCalibrateUI(restorePanel)
+    calibrating = false
+    calStep = 0
+    calStart = nil
+    calDragging = false
+    calDragInput = nil
+    calBanner.Visible = false
+    if restorePanel then
+        panel.Visible = calPrevPanelVisible
+        fenPopup.Visible = calPrevPopupVisible
+        openBtn.Visible = (not panel.Visible)
+    end
+end
+
+local function createCalBoxWithGrid()
+    destroyCalVisuals()
+    calBox = create("Frame",{
+        Name="CalBox", Size=UDim2.new(0,0,0,0),
+        BackgroundColor3=Color3.fromRGB(82,130,235),
+        BackgroundTransparency=0.80,
+        BorderSizePixel=0,
+        Active=false,
+        Visible=false,
+        ZIndex=10,
+    }, screenGui)
+    create("UIStroke",{Color=Color3.fromRGB(130,200,255),Thickness=2},calBox)
+    -- Lưới 8x8 trực quan để căn khít từng ô bàn cờ ngay khi đang khoanh
+    for i = 1, 7 do
+        create("Frame",{
+            Size=UDim2.new(0,1,1,0),
+            Position=UDim2.new(i/8,0,0,0),
+            BackgroundColor3=Color3.fromRGB(255,255,255),
+            BackgroundTransparency=0.55,
+            BorderSizePixel=0,
+            Active=false,
+            ZIndex=11,
+        }, calBox)
+        create("Frame",{
+            Size=UDim2.new(1,0,0,1),
+            Position=UDim2.new(0,0,i/8,0),
+            BackgroundColor3=Color3.fromRGB(255,255,255),
+            BackgroundTransparency=0.55,
+            BorderSizePixel=0,
+            Active=false,
+            ZIndex=11,
+        }, calBox)
+    end
+    calStartDot = create("Frame",{
+        Name="CalStartDot", Size=UDim2.new(0,12,0,12),
+        AnchorPoint=Vector2.new(0.5,0.5),
+        BackgroundColor3=Color3.fromRGB(255,214,70),
+        BorderSizePixel=0,
+        Active=false,
+        Visible=false,
+        ZIndex=12,
+    }, screenGui)
+    create("UICorner",{CornerRadius=UDim.new(1,0)},calStartDot)
+    create("UIStroke",{Color=Color3.fromRGB(20,24,34),Thickness=1.5},calStartDot)
+end
+
+local function updateCalPreview(p1, p2)
+    if not calBox or not p1 or not p2 then return end
+    local x1 = math.min(p1.X, p2.X)
+    local y1 = math.min(p1.Y, p2.Y)
+    local x2 = math.max(p1.X, p2.X)
+    local y2 = math.max(p1.Y, p2.Y)
+    local ix1, iy1 = math.floor(x1 + 0.5), math.floor(y1 + 0.5)
+    local ix2, iy2 = math.floor(x2 + 0.5), math.floor(y2 + 0.5)
+    calBox.Position = UDim2.new(0, ix1, 0, iy1)
+    calBox.Size = UDim2.new(0, math.max(1, ix2 - ix1), 0, math.max(1, iy2 - iy1))
+    calBox.Visible = true
+end
+
+local function isPointInsideGui(posLocal, guiObj)
+    if not guiObj or not guiObj.Visible then return false end
+    local p = toScreenPos(guiObj)
+    local s = guiObj.AbsoluteSize
+    return posLocal.X >= p.X and posLocal.X <= p.X + s.X
+        and posLocal.Y >= p.Y and posLocal.Y <= p.Y + s.Y
+end
+
 local function showBoardOutline(rect, color, autoHideSec)
     if not rect or rect.w < 40 or rect.h < 40 then
         boardOutline.Visible = false
@@ -3258,9 +3360,13 @@ local function showBoardOutline(rect, color, autoHideSec)
     end
     outlineHideToken = outlineHideToken + 1
     local myToken = outlineHideToken
-    boardOutline.Position = UDim2.new(0, math.floor(rect.x), 0, math.floor(rect.y))
-    boardOutline.Size = UDim2.new(0, math.floor(rect.w), 0, math.floor(rect.h))
-    boardOutlineStroke.Color = color or Color3.fromRGB(68, 224, 148)
+    local x1 = math.floor(rect.x + 0.5)
+    local y1 = math.floor(rect.y + 0.5)
+    local x2 = math.floor(rect.x + rect.w + 0.5)
+    local y2 = math.floor(rect.y + rect.h + 0.5)
+    boardOutline.Position = UDim2.new(0, x1, 0, y1)
+    boardOutline.Size = UDim2.new(0, math.max(1, x2 - x1), 0, math.max(1, y2 - y1))
+    boardOutlineStroke.Color = color or Color3.fromRGB(92, 168, 255)
     boardOutline.Visible = true
     if autoHideSec and autoHideSec > 0 then
         task.delay(autoHideSec, function()
@@ -3289,8 +3395,13 @@ local function showMoveHighlight(rect, isFlipped, fromStr, toStr)
         local rank = ChessHintEngine.sqRank(sq)
         local col = isFlipped and (9 - file) or file
         local row = isFlipped and rank or (9 - rank)
-        box.Position = UDim2.new(0, math.floor(rect.x + (col - 1) * cellW), 0, math.floor(rect.y + (row - 1) * cellH))
-        box.Size = UDim2.new(0, math.ceil(cellW), 0, math.ceil(cellH))
+        -- Làm tròn theo từng biên để không bị cộng dồn sai số 1px qua 8 cột/hàng
+        local bx1 = math.floor(rect.x + (col - 1) * cellW + 0.5)
+        local by1 = math.floor(rect.y + (row - 1) * cellH + 0.5)
+        local bx2 = math.floor(rect.x + col * cellW + 0.5)
+        local by2 = math.floor(rect.y + row * cellH + 0.5)
+        box.Position = UDim2.new(0, bx1, 0, by1)
+        box.Size = UDim2.new(0, math.max(1, bx2 - bx1), 0, math.max(1, by2 - by1))
         box.Visible = true
     end
     placeBox(moveFromBox, fSq)
@@ -3315,33 +3426,33 @@ local function copyTextToClipboard(text)
 end
 
 local function positionFenPopupNearRect(rect)
-    local cam = workspace and workspace.CurrentCamera
-    local vp = cam and cam.ViewportSize or Vector2.new(1280, 720)
-    local pw, ph = 272, 152
-    local tx = 16
-    local ty = math.floor((vp.Y - ph) * 0.5)
+    local sb = getSafeBounds()
+    local pw = POPUP_W * popupScale.Scale
+    local ph = POPUP_H * popupScale.Scale
+    local tx = sb.minX + 6
+    local ty = sb.minY + (sb.h - ph) * 0.5
     if rect then
-        if rect.x - pw - 12 >= 8 then
-            tx = rect.x - pw - 12
+        if rect.x - pw - 10 >= sb.minX then
+            tx = rect.x - pw - 10
             ty = rect.y + (rect.h - ph) * 0.5
-        elseif rect.x + rect.w + pw + 12 <= vp.X - 8 then
-            tx = rect.x + rect.w + 12
+        elseif rect.x + rect.w + pw + 10 <= sb.maxX then
+            tx = rect.x + rect.w + 10
             ty = rect.y + (rect.h - ph) * 0.5
         else
-            tx = (vp.X - pw) * 0.5
-            ty = (rect.y > ph + 16) and (rect.y - ph - 10) or (vp.Y - ph - 12)
+            tx = sb.minX + (sb.w - pw) * 0.5
+            ty = (rect.y - sb.minY > ph + 14) and (rect.y - ph - 8) or (sb.maxY - ph - 4)
         end
     end
-    tx = math.max(8, math.min(vp.X - pw - 8, math.floor(tx)))
-    ty = math.max(8, math.min(vp.Y - ph - 8, math.floor(ty)))
+    tx = math.max(sb.minX, math.min(math.max(sb.minX, sb.maxX - pw), math.floor(tx + 0.5)))
+    ty = math.max(sb.minY, math.min(math.max(sb.minY, sb.maxY - ph), math.floor(ty + 0.5)))
     fenPopup.Position = UDim2.new(0, tx, 0, ty)
 end
 
-local function refreshFenPopupForRect(rect, preferAuto)
+local function refreshFenPopupForRect(rect)
     local chosenFen, chosenSrc, chosenSummary = nil, nil, nil
     local statusMsg, statusColor = nil, Color3.fromRGB(205,212,230)
 
-    -- 1. FEN thật từ game
+    -- 1. FEN thật từ game (nếu game có lưu StringValue/Attribute)
     local gameFen = findGameFEN(true)
     if gameFen then
         chosenFen, chosenSrc = gameFen, "Game"
@@ -3350,31 +3461,14 @@ local function refreshFenPopupForRect(rect, preferAuto)
         statusColor = Color3.fromRGB(130,236,174)
     end
 
-    -- 2. Tự khoanh vùng GUI 64 ô
+    -- 2. Đọc quân GUI / SpriteLearner trong đúng vùng người dùng khoanh tay
     local guiErr, guiDraft = nil, nil
-    if not chosenFen and preferAuto then
-        local gf, ge, gsum = readBoardFromGui(true)
-        if gf and gsum then
-            chosenFen, chosenSrc, chosenSummary = gf, "Tự khoanh GUI", gsum
-            rect = gsum.rect or rect
-            OCR.autoRect = gsum.rect
-            OCR.lastBoardFlipped = gsum.isFlipped == true
-            statusMsg = string.format("Tự khoanh GUI: %d quân (W:%d B:%d)%s",
-                gsum.pieceCount, gsum.whiteCount, gsum.blackCount,
-                gsum.isFlipped and " | Lật Đen" or "")
-            statusColor = Color3.fromRGB(130,236,174)
-        else
-            guiErr = ge
-        end
-    end
-
-    -- 3. Đọc quân GUI trong đúng vùng chọn thủ công
     if not chosenFen and rect then
         local rf, rerr, rdraft, rsum = readBoardFromGuiRect(rect)
         if rf and rsum then
-            chosenFen, chosenSrc, chosenSummary = rf, "GUI vùng chọn", rsum
+            chosenFen, chosenSrc, chosenSummary = rf, "Vùng khoanh tay", rsum
             OCR.lastBoardFlipped = rsum.isFlipped == true
-            statusMsg = string.format("Vùng chọn: %d quân (W:%d B:%d)%s",
+            statusMsg = string.format("Khoanh tay: %d quân (W:%d B:%d)%s",
                 rsum.pieceCount, rsum.whiteCount, rsum.blackCount,
                 rsum.isFlipped and " | Lật Đen" or "")
             statusColor = Color3.fromRGB(130,236,174)
@@ -3384,30 +3478,13 @@ local function refreshFenPopupForRect(rect, preferAuto)
         end
     end
 
-    -- 4. Quét bàn 64 ô toàn PlayerGui (nếu chưa chạy ở bước 2)
-    if not chosenFen and not preferAuto then
-        local gf, ge, gsum = readBoardFromGui(true)
-        if gf and gsum then
-            chosenFen, chosenSrc, chosenSummary = gf, "Tự khoanh GUI", gsum
-            rect = gsum.rect or rect
-            OCR.autoRect = gsum.rect
-            OCR.lastBoardFlipped = gsum.isFlipped == true
-            statusMsg = string.format("Tự khoanh GUI: %d quân (W:%d B:%d)%s",
-                gsum.pieceCount, gsum.whiteCount, gsum.blackCount,
-                gsum.isFlipped and " | Lật Đen" or "")
-            statusColor = Color3.fromRGB(130,236,174)
-        elseif not guiErr then
-            guiErr = ge
-        end
-    end
-
-    -- 5. OCR pixel nếu executor có getpixelcolor
+    -- 3. OCR pixel trong đúng vùng khoanh tay nếu executor có getpixelcolor
     local ocrDraft, ocrErr = nil, nil
-    if not chosenFen and hasPixelAPI() then
+    if not chosenFen and rect and hasPixelAPI() then
         local of, oerr, odraft = readBoardFromOCR()
         if of then
-            chosenFen, chosenSrc = of, "OCR vùng chọn"
-            statusMsg = "Nguồn: OCR vùng đã chọn (hợp lệ)"
+            chosenFen, chosenSrc = of, "OCR khoanh tay"
+            statusMsg = "Nguồn: OCR vùng khoanh tay (hợp lệ)"
             statusColor = Color3.fromRGB(130,236,174)
         else
             ocrErr, ocrDraft = oerr, odraft
@@ -3434,8 +3511,10 @@ local function refreshFenPopupForRect(rect, preferAuto)
         fenPopupBox.Text = ""
         fenPopupBox.TextColor3 = Color3.fromRGB(232,236,246)
         lastPopupSource = nil
-        if not hasPixelAPI() then
-            statusMsg = tostring(guiErr or "Chưa đọc được quân GUI (thiếu getpixelcolor) — xem F9 hoặc dán FEN")
+        if not rect then
+            statusMsg = "Chưa khoanh tay bàn cờ — hãy bấm 'Khoanh tay bàn cờ'"
+        elseif not hasPixelAPI() then
+            statusMsg = tostring(guiErr or "Chưa đọc được quân GUI (thiếu getpixelcolor) — xem Debug hoặc dán FEN")
         else
             statusMsg = tostring(ocrErr or guiErr or "Chưa đọc được FEN hợp lệ từ vùng này")
         end
@@ -3450,70 +3529,128 @@ local function refreshFenPopupForRect(rect, preferAuto)
     return chosenFen, chosenSrc, chosenSummary, guiErr
 end
 
+local function finalizeManualRect(p1, p2)
+    local x1 = math.min(p1.X, p2.X)
+    local y1 = math.min(p1.Y, p2.Y)
+    local x2 = math.max(p1.X, p2.X)
+    local y2 = math.max(p1.Y, p2.Y)
+    local w = x2 - x1
+    local h = y2 - y1
+    if w < 40 or h < 40 then
+        calBannerText.Text = "Vùng quá nhỏ — chạm hoặc kéo rộng hơn!"
+        return false
+    end
+
+    -- Giữ NGUYÊN 2 góc người dùng khoanh (không ép math.min làm co/lệch khung!)
+    OCR.boardRect = { x = x1, y = y1, w = w, h = h }
+    lastOCRSignature = nil
+    lastFenProcessed = nil
+    finishCalibrateUI(false)
+    panel.Visible = true
+    openBtn.Visible = false
+    updateCalPreview(Vector2.new(x1, y1), Vector2.new(x2, y2))
+    local boxRef = calBox
+    if calStartDot then calStartDot.Visible = false end
+    task.delay(1.2, function()
+        if boxRef and boxRef.Parent then boxRef:Destroy() end
+        if calBox == boxRef then calBox = nil end
+    end)
+
+    showBoardOutline(OCR.boardRect, Color3.fromRGB(92, 168, 255), 0)
+    local gotFen, gotSrc, _, readErr = refreshFenPopupForRect(OCR.boardRect)
+    if gotFen then
+        bestMoveLabel.Text = "Đã khoanh & đọc hợp lệ!"
+        bestMoveLabel.TextColor3 = Color3.fromRGB(130,236,174)
+        detailLabel.Text = string.format("Vùng %dx%d | %s",
+            math.floor(w + 0.5), math.floor(h + 0.5), tostring(gotSrc))
+        statsLabel.Text = string.format("Tỉ lệ %.2f | Đã mở menu FEN", w / math.max(1, h))
+        if hintEnabled then
+            doHintFromFEN(gotFen, gotSrc, false, true, { rect = OCR.boardRect, isFlipped = OCR.lastBoardFlipped })
+        end
+    else
+        clearMoveHighlight()
+        bestMoveLabel.Text = "Đã lưu khung khoanh tay"
+        bestMoveLabel.TextColor3 = Color3.fromRGB(255,210,120)
+        detailLabel.Text = tostring(readErr or "Chưa đọc được quân hợp lệ trong vùng")
+        statsLabel.Text = string.format("%dx%d | Tỉ lệ %.2f", math.floor(w + 0.5), math.floor(h + 0.5), w / math.max(1, h))
+    end
+    return true
+end
+
 local function startCalibrate()
+    applyResponsiveLayout(false)
+    calPrevPanelVisible = panel.Visible
+    calPrevPopupVisible = fenPopup.Visible
+    panel.Visible = false
+    fenPopup.Visible = false
+    openBtn.Visible = false
+
     calibrating = true
     calStep = 0
     calStart = nil
+    calDragging = false
+    calDragInput = nil
     calStartedAt = os.clock()
-    if calBox then calBox:Destroy() calBox = nil end
-    calBox = create("Frame",{
-        Name="CalBox", Size=UDim2.new(0,0,0,0),
-        BackgroundColor3=Color3.fromRGB(82,130,235),
-        BackgroundTransparency=0.75,
-        BorderSizePixel=0,
-        Active=false,
-        ZIndex=10,
-    }, screenGui)
-    create("UIStroke",{Color=Color3.fromRGB(255,255,255),Thickness=2},calBox)
-    bestMoveLabel.Text = "Khoanh tay: chạm góc trên-trái"
+    createCalBoxWithGrid()
+    calBannerText.Text = "Khoanh tay: chạm góc trên-trái (hoặc kéo)"
+    calBanner.Visible = true
+    bestMoveLabel.Text = "Đang khoanh tay..."
     bestMoveLabel.TextColor3 = Color3.fromRGB(255,222,130)
-    detailLabel.Text = "Sau đó chạm góc dưới-phải bàn cờ"
-    statsLabel.Text = "Đang chờ chạm..."
+    detailLabel.Text = "Chạm 2 góc đối diện hoặc kéo thả bàn cờ"
+    statsLabel.Text = ""
 end
+
+calCancelBtn.MouseButton1Click:Connect(function()
+    if not calibrating then return end
+    destroyCalVisuals()
+    finishCalibrateUI(true)
+    detailLabel.Text = "Đã huỷ khoanh tay"
+end)
 
 UserInputService.InputBegan:Connect(function(input)
     if not calibrating then return end
-    if (os.clock() - calStartedAt) < 0.15 then return end
+    if (os.clock() - calStartedAt) < 0.12 then return end
     if input.UserInputType == Enum.UserInputType.Touch or input.UserInputType == Enum.UserInputType.MouseButton1 then
         local pos = inputToScreenPos(input.Position)
+        if isPointInsideGui(pos, calBanner) then return end
         if calStep == 0 then
             calStart = pos
             calStep = 1
-            bestMoveLabel.Text = "Khoanh tay: chạm góc dưới-phải"
+            calDragging = true
+            calDragInput = input
+            if calStartDot then
+                calStartDot.Position = UDim2.new(0, math.floor(pos.X + 0.5), 0, math.floor(pos.Y + 0.5))
+                calStartDot.Visible = true
+            end
+            calBannerText.Text = "Kéo tới hoặc chạm góc đối diện bàn cờ"
         elseif calStep == 1 then
-            local x1, y1 = math.min(calStart.X, pos.X), math.min(calStart.Y, pos.Y)
-            local x2, y2 = math.max(calStart.X, pos.X), math.max(calStart.Y, pos.Y)
-            local w, h = x2 - x1, y2 - y1
-            local side = math.min(w, h)
-            local cx, cy = (x1 + x2) / 2, (y1 + y2) / 2
-            OCR.boardRect = { x = cx - side/2, y = cy - side/2, w = side, h = side }
-            lastOCRSignature = nil
-            calibrating = false
-            calStep = 0
-            if calBox then
-                calBox.Position = UDim2.new(0, math.floor(OCR.boardRect.x), 0, math.floor(OCR.boardRect.y))
-                calBox.Size = UDim2.new(0, math.floor(OCR.boardRect.w), 0, math.floor(OCR.boardRect.h))
-                local boxRef = calBox
-                task.delay(1.5, function()
-                    if boxRef and boxRef.Parent then boxRef:Destroy() end
-                    if calBox == boxRef then calBox = nil end
-                end)
-            end
-            showBoardOutline(OCR.boardRect, Color3.fromRGB(92, 168, 255), 3.0)
-            local gotFen, gotSrc, _, readErr = refreshFenPopupForRect(OCR.boardRect, false)
-            if gotFen then
-                bestMoveLabel.Text = "Đã khoanh & đọc hợp lệ!"
-                bestMoveLabel.TextColor3 = Color3.fromRGB(130,236,174)
-                detailLabel.Text = string.format("Vùng %dx%d | Nguồn: %s",
-                    math.floor(side), math.floor(side), tostring(gotSrc))
-                statsLabel.Text = "Đã mở menu FEN — copy hoặc phân tích"
-            else
-                clearMoveHighlight()
-                bestMoveLabel.Text = "Đã lưu vùng (chưa đủ dữ liệu)"
-                bestMoveLabel.TextColor3 = Color3.fromRGB(255,210,120)
-                detailLabel.Text = tostring(readErr or "Không đọc được quân hợp lệ trong vùng")
-                statsLabel.Text = "Đã chặn gợi ý ảo — thử Tự khoanh vùng hoặc F9"
-            end
+            finalizeManualRect(calStart, pos)
+        end
+    end
+end)
+
+UserInputService.InputChanged:Connect(function(input)
+    if not calibrating or calStep ~= 1 or not calStart then return end
+    if input.UserInputType == Enum.UserInputType.Touch or input.UserInputType == Enum.UserInputType.MouseMovement then
+        local pos = inputToScreenPos(input.Position)
+        updateCalPreview(calStart, pos)
+    end
+end)
+
+UserInputService.InputEnded:Connect(function(input)
+    if not calibrating or calStep ~= 1 or not calStart or not calDragging then return end
+    if input.UserInputType == Enum.UserInputType.Touch or input.UserInputType == Enum.UserInputType.MouseButton1 then
+        if input.UserInputType == Enum.UserInputType.Touch and calDragInput and input ~= calDragInput then
+            return
+        end
+        calDragging = false
+        calDragInput = nil
+        local pos = inputToScreenPos(input.Position)
+        local w = math.abs(pos.X - calStart.X)
+        local h = math.abs(pos.Y - calStart.Y)
+        -- Nếu người dùng kéo đủ lớn (>= 40x40) thì chốt luôn; nếu chỉ chạm nhẹ thì chờ chạm góc 2
+        if w >= 40 and h >= 40 then
+            finalizeManualRect(calStart, pos)
         end
     end
 end)
@@ -3567,17 +3704,13 @@ fenPasteAnalyzeBtn.MouseButton1Click:Connect(function()
 end)
 
 fenRefreshBtn.MouseButton1Click:Connect(function()
-    refreshFenPopupForRect(OCR.autoRect or OCR.boardRect, true)
+    refreshFenPopupForRect(OCR.boardRect)
 end)
 
 -- ============================================================
 -- PHẦN 6: LOGIC HINT (CÓ XÁC MINH NƯỚC ĐI BẮT BUỘC)
 -- ============================================================
-local hintEnabled = false
-local autoDetectEnabled = true
-local searchToken = 0
-local lastHintUci = nil
-local lastFenProcessed = nil
+-- (hintEnabled, autoDetectEnabled, searchToken, lastHintUci, lastFenProcessed đã khai báo ở PHẦN 5)
 
 local function clearHintDisplay(msg, sub)
     bestMoveLabel.Text="Gợi ý: —"
@@ -3638,7 +3771,7 @@ doHintFromFEN = function(rawFen, sourceLabel, isManual, forceRecompute, highligh
     lastFenProcessed = cleanFen
     lastValidFEN = cleanFen
     lastValidSource = sourceLabel
-    activeHighlightCtx = highlightCtx or (OCR.autoRect and { rect = OCR.autoRect, isFlipped = OCR.lastBoardFlipped } or (OCR.boardRect and { rect = OCR.boardRect, isFlipped = OCR.lastBoardFlipped } or nil))
+    activeHighlightCtx = highlightCtx or (OCR.boardRect and { rect = OCR.boardRect, isFlipped = OCR.lastBoardFlipped } or nil)
     if (not isManual) and (not fenBox:IsFocused()) then
         fenBox.Text = cleanFen
     end
@@ -3722,7 +3855,7 @@ doHintFromFEN = function(rawFen, sourceLabel, isManual, forceRecompute, highligh
 end
 
 -- ============================================================
--- PHẦN 7: VÒNG LẶP TỰ ĐỘNG + HÀM TỰ KHOANH VÙNG
+-- PHẦN 7: VÒNG LẶP ĐỌC LẠI VÙNG KHOANH TAY (KHÔNG TỰ KHOANH)
 -- ============================================================
 local autoLoopRunning = false
 
@@ -3733,76 +3866,28 @@ local function runAutoDetectOnce(forceScan)
         if summary and summary.rect then
             hlCtx = { rect = summary.rect, isFlipped = summary.isFlipped == true }
             showBoardOutline(summary.rect, Color3.fromRGB(68, 224, 148), 0)
+        elseif OCR.boardRect then
+            hlCtx = { rect = OCR.boardRect, isFlipped = OCR.lastBoardFlipped }
+            showBoardOutline(OCR.boardRect, Color3.fromRGB(68, 224, 148), 0)
         end
         doHintFromFEN(fen, src, false, false, hlCtx)
         return true
     end
 
-    -- Nếu tìm thấy khung bàn cờ 64 ô nhưng chưa đọc được mặt quân -> vẫn khoanh xanh, KHÔNG gợi ý bừa!
     clearMoveHighlight()
-    if GuiBoard.cachedInfo and GuiBoard.cachedInfo.rect then
-        OCR.autoRect = GuiBoard.cachedInfo.rect
-        showBoardOutline(GuiBoard.cachedInfo.rect, Color3.fromRGB(255, 198, 96), 0)
+    if OCR.boardRect then
+        showBoardOutline(OCR.boardRect, Color3.fromRGB(255, 198, 96), 0)
+    else
+        hideBoardOutline()
     end
     cancelSearch()
     lastFenProcessed = nil
     lastValidFEN = nil
-    bestMoveLabel.Text = "Chưa đọc được bàn"
+    bestMoveLabel.Text = OCR.boardRect and "Chưa đọc được bàn" or "Chưa khoanh tay"
     bestMoveLabel.TextColor3 = Color3.fromRGB(255,210,120)
-    detailLabel.Text = reason or "Chưa tìm thấy bàn cờ hợp lệ trong game"
-    statsLabel.Text = "Đã chặn gợi ý ảo — xem F9 hoặc dán FEN"
+    detailLabel.Text = reason or "Bấm 'Khoanh tay bàn cờ' để chọn vùng"
+    statsLabel.Text = "Không tự khoanh — dùng khung khoanh tay"
     return false
-end
-
-local function runAutoRegionAction()
-    local info = autoDetectGuiBoard(true)
-    if info and info.rect then
-        OCR.autoRect = info.rect
-        OCR.boardRect = nil -- ưu tiên khung tự động mới khoanh
-        lastOCRSignature = nil
-        lastFenProcessed = nil
-        local gotFen, gotSrc, gsum, readErr = refreshFenPopupForRect(info.rect, true)
-        if gotFen then
-            local targetRect = (gsum and gsum.rect) or info.rect
-            local targetFlip = (gsum and gsum.isFlipped == true) or (info.isVisualFlipped == true)
-            showBoardOutline(targetRect, Color3.fromRGB(68, 224, 148), 0)
-            bestMoveLabel.Text = "Đã tự khoanh vùng!"
-            bestMoveLabel.TextColor3 = Color3.fromRGB(130,236,174)
-            local st = gsum or ChessHintEngine.parseFEN(gotFen, true)
-            detailLabel.Text = string.format("%dx%d | %d quân | %s",
-                math.floor(targetRect.w), math.floor(targetRect.h),
-                (st and st.pieceCount) or 0, tostring(gotSrc))
-            statsLabel.Text = targetFlip and "Góc nhìn: Đen (đã tự lật)" or "Góc nhìn: Trắng"
-            if hintEnabled then
-                doHintFromFEN(gotFen, gotSrc, false, true, { rect = targetRect, isFlipped = targetFlip })
-            end
-        else
-            clearMoveHighlight()
-            showBoardOutline(info.rect, Color3.fromRGB(255, 198, 96), 4.0)
-            bestMoveLabel.Text = "Đã khoanh khung 64 ô"
-            bestMoveLabel.TextColor3 = Color3.fromRGB(255,210,120)
-            detailLabel.Text = tostring(readErr or "Chưa đọc được mặt quân")
-            statsLabel.Text = "Đã chặn gợi ý bừa — bấm Debug (F9) để kiểm tra"
-        end
-    else
-        clearMoveHighlight()
-        hideBoardOutline()
-        local gotFen, gotSrc, _, readErr = refreshFenPopupForRect(nil, true)
-        if gotFen then
-            bestMoveLabel.Text = "Đọc được Game FEN!"
-            bestMoveLabel.TextColor3 = Color3.fromRGB(130,236,174)
-            detailLabel.Text = "Nguồn: " .. tostring(gotSrc)
-            statsLabel.Text = "Đã mở menu FEN"
-            if hintEnabled then
-                doHintFromFEN(gotFen, gotSrc, false, true, nil)
-            end
-        else
-            bestMoveLabel.Text = "Không thấy bàn 64 ô"
-            bestMoveLabel.TextColor3 = Color3.fromRGB(255,150,120)
-            detailLabel.Text = tostring(readErr or "Không tự tìm thấy khung bàn cờ GUI")
-            statsLabel.Text = "Thử 'Khoanh tay' hoặc bấm Debug (F9)"
-        end
-    end
 end
 
 local function startAutoLoop()
@@ -3810,10 +3895,10 @@ local function startAutoLoop()
     autoLoopRunning = true
     task.spawn(function()
         while autoLoopRunning do
-            if hintEnabled and autoDetectEnabled then
+            if hintEnabled and autoDetectEnabled and not calibrating then
                 local ok, err = pcall(runAutoDetectOnce, false)
                 if not ok then
-                    warn("[ngphu hub v9] Lỗi auto-loop:", err)
+                    warn("[ngphu hub v10] Lỗi auto-loop:", err)
                 end
             end
             task.wait(0.75)
@@ -3853,7 +3938,7 @@ toggleHintBtn.MouseButton1Click:Connect(function() setHintEnabled(not hintEnable
 autoDetectBtn.MouseButton1Click:Connect(function()
     autoDetectEnabled = not autoDetectEnabled
     if autoDetectEnabled then
-        autoDetectBtn.Text = "Tự động đọc bàn: BẬT"
+        autoDetectBtn.Text = "Đọc lại vùng khoanh: BẬT"
         autoDetectBtn.BackgroundColor3 = Color3.fromRGB(42,152,94)
         lastFenProcessed = nil
         lastOCRSignature = nil
@@ -3864,19 +3949,29 @@ autoDetectBtn.MouseButton1Click:Connect(function()
             startAutoLoop()
         end
     else
-        autoDetectBtn.Text = "Tự động đọc bàn: TẮT"
+        autoDetectBtn.Text = "Đọc lại vùng khoanh: TẮT"
         autoDetectBtn.BackgroundColor3 = Color3.fromRGB(64,69,86)
-        hideBoardOutline()
         clearMoveHighlight()
     end
 end)
 
-autoRegionBtn.MouseButton1Click:Connect(function()
-    runAutoRegionAction()
-end)
-
 calibrateBtn.MouseButton1Click:Connect(function()
     startCalibrate()
+end)
+
+clearRegionBtn.MouseButton1Click:Connect(function()
+    OCR.boardRect = nil
+    activeHighlightCtx = nil
+    lastOCRSignature = nil
+    lastFenProcessed = nil
+    GuiBoard.cachedInfo = nil
+    hideBoardOutline()
+    clearMoveHighlight()
+    destroyCalVisuals()
+    bestMoveLabel.Text = "Đã xoá khung"
+    bestMoveLabel.TextColor3 = Color3.fromRGB(205,212,230)
+    detailLabel.Text = "Bấm 'Khoanh tay bàn cờ' để khoanh lại"
+    statsLabel.Text = ""
 end)
 
 analyzeBtn.MouseButton1Click:Connect(function()
@@ -3885,23 +3980,24 @@ end)
 
 debugBtn.MouseButton1Click:Connect(function()
     local found = debugScanGame()
-    local info = GuiBoard.cachedInfo
     if found > 0 then
-        detailLabel.Text = "Tìm thấy " .. tostring(found) .. " FEN hợp lệ (xem F9)"
-    elseif info then
-        detailLabel.Text = "Thấy bàn 64 ô (" .. tostring(info.layoutKind) .. ") — xem F9"
+        detailLabel.Text = "Thấy " .. tostring(found) .. " FEN hợp lệ (xem F9)"
+    elseif OCR.boardRect then
+        detailLabel.Text = string.format("Khung %dx%d | đã in tọa độ (F9)",
+            math.floor(OCR.boardRect.w + 0.5), math.floor(OCR.boardRect.h + 0.5))
     else
-        detailLabel.Text = "Chưa thấy FEN/bàn 64 ô (xem F9)"
+        detailLabel.Text = "Chưa khoanh tay | đã in tọa độ (F9)"
     end
 end)
 
 UserInputService.InputBegan:Connect(function(input, gp)
-    if gp then return end
+    if gp or calibrating then return end
     if input.KeyCode==Enum.KeyCode.M then
         if panel.Visible then
             panel.Visible = false
             openBtn.Visible = true
         else
+            applyResponsiveLayout(false)
             panel.Visible = true
             openBtn.Visible = false
         end
@@ -3910,19 +4006,21 @@ end)
 
 screenGui.Destroying:Connect(function()
     autoLoopRunning = false
+    calibrating = false
     cancelSearch()
+    destroyCalVisuals()
     hideBoardOutline()
     clearMoveHighlight()
 end)
 
-print("=== [ngphu hub v9] ĐÃ TẢI ===")
-print("1. Bấm ♟ / phím M để mở menu")
-print("2. Bấm 'Tự khoanh vùng' hoặc bật 'Gợi ý: BẬT' (hỗ trợ tự học 12 quân từ ImageLabel / rbxassetid)")
-print("3. Đã thêm chặn nhiễu ký tự rác & verifyMove() trước khi hiện nước đi")
-print("4. Bấm 'Quét FEN trong game (debug)' để xem chi tiết bàn cờ & sprite trên F9")
+print("=== [ngphu hub v10] ĐÃ TẢI ===")
+print("1. Bấm ♟ / phím M để mở menu (đã căn vùng an toàn cho iPhone 12 Pro Max)")
+print("2. Đã xoá tự động khoanh — bấm 'Khoanh tay bàn cờ' rồi chạm 2 góc hoặc kéo thả (có lưới 8x8)")
+print("3. Đã chuẩn hoá tọa độ theo gốc ScreenGui thực tế để hết lệch tỉ lệ / tai thỏ / TopBar")
+print("4. Bấm 'Quét FEN & tọa độ (debug)' để kiểm tra thông số trên F9")
 
 end)
 
 if not okRun then
-    warn("[ngphu hub v9] LỖI KHỞI CHẠY:", errRun)
+    warn("[ngphu hub v10] LỖI KHỞI CHẠY:", errRun)
 end
