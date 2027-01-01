@@ -1,10 +1,10 @@
 --[[
-    ngphu hub - Chess Hint v5 (Full)
-    - Sửa lỗi hint lặp lại nước cũ (b1 -> c3)
-    - Ưu tiên đọc FEN thật từ game (Phonk Chess / game cờ Roblox)
-    - Fallback: tự theo dõi nước đi và cập nhật FEN cục bộ
-    - Nút tròn kéo được + menu nhỏ gọn
-    - Chạy trực tiếp trên Delta Executor
+    ngphu hub - Chess Hint v6 (Full Fixed)
+    - Quân của bạn (Trắng) LUÔN ở hàng 1, đối thủ (Đen) LUÔN ở hàng 8
+    - Sửa lỗi "FEN phải 8 hàng" khi quét chuỗi rác
+    - OCR pixel đọc bàn cờ từ màn hình + tự cập nhật liên tục
+    - Nút tròn ♟ kéo được + menu nhỏ gọn
+    - Nút Calibrate để tự chọn vùng bàn cờ nếu auto-detect trượt
 ]]
 
 local okRun, errRun = pcall(function()
@@ -87,8 +87,9 @@ local ChessHintEngine = (function()
         for i=1,64 do board[i]=0 end
         local ranks = {}
         for r in (parts[1].."/"):gmatch("([^/]*)/") do ranks[#ranks+1]=r end
-        if #ranks~=8 then return nil,"FEN phải 8 hàng" end
+        if #ranks~=8 then return nil,"FEN phải 8 hàng (nhận "..#ranks..")" end
         local wk,bk = 0,0
+        local totalPieces = 0
         for i=1,8 do
             local rs = ranks[i]; local rank = 9-i; local file = 1
             for j=1,#rs do
@@ -103,6 +104,7 @@ local ChessHintEngine = (function()
                     if file>8 then return nil,"Hàng "..rank.." vượt 8 cột" end
                     local sq = toSq(file,rank)
                     board[sq]=p
+                    totalPieces = totalPieces + 1
                     if p==PIECE_K then
                         if wk~=0 then return nil,"Nhiều vua Trắng" end
                         wk=sq
@@ -144,7 +146,6 @@ local ChessHintEngine = (function()
         }, nil
     end
 
-    -- Chuyển board 64 ô -> FEN
     function E.boardToFEN(board, turn, castling, ep)
         local ranks = {}
         for rank=8,1,-1 do
@@ -178,35 +179,6 @@ local ChessHintEngine = (function()
         local epStr = "-"
         if ep and ep~=0 then epStr = sqName(ep) end
         return table.concat(ranks,"/").." "..turnStr.." "..cStr.." "..epStr.." 0 1"
-    end
-
-    -- Áp dụng 1 nước đi UCI (vd "b1c3", "e7e8q") lên state, trả về state mới
-    -- trả về nil nếu nước đi không hợp lệ
-    function E.applyUciMove(state, uci)
-        if type(uci)~="string" or #uci<4 then return nil end
-        local fromStr, toStr = uci:sub(1,2), uci:sub(3,4)
-        local promoCh = (#uci>=5) and uci:sub(5,5) or nil
-        local fromSq = parseSqName(fromStr)
-        local toSq_ = parseSqName(toStr)
-        if not fromSq or not toSq_ then return nil end
-        local promo = promoCh and ({q=PIECE_Q,r=PIECE_R,b=PIECE_B,n=PIECE_N})[promoCh] or nil
-
-        -- Tìm trong danh sách nước hợp lệ
-        local moves = generateLegalMoves(state, false)
-        local matched = nil
-        for i=1,#moves do
-            local mv = moves[i]
-            if mv.from==fromSq and mv.to==toSq_ then
-                if promo then
-                    if mv.promo==promo then matched=mv break end
-                else
-                    if not mv.promo then matched=mv break end
-                end
-            end
-        end
-        if not matched then return nil end
-        makeMove(state, matched)
-        return state
     end
 
     local function isSquareAttacked(state,sq,byColor)
@@ -600,14 +572,12 @@ local UserInputService = game:GetService("UserInputService")
 local CoreGui = game:GetService("CoreGui")
 local localPlayer = Players.LocalPlayer
 
-local GUI_NAME = "NgphuHubChessHintGui_v5"
-local DEFAULT_FEN = "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1"
+local GUI_NAME = "NgphuHubChessHintGui_v6"
 local PROMO_NAMES_VI = {q="Hậu", r="Xe", b="Tượng", n="Mã"}
 
--- Dọn GUI cũ
 for _, parent in ipairs({CoreGui, localPlayer:FindFirstChild("PlayerGui")}) do
     if parent then
-        for _, name in ipairs({"NgphuHubChessHintGui","NgphuHubChessHintGui_v4","NgphuHubChessHintGui_v5"}) do
+        for _, name in ipairs({"NgphuHubChessHintGui","NgphuHubChessHintGui_v4","NgphuHubChessHintGui_v5","NgphuHubChessHintGui_v6"}) do
             local old = parent:FindFirstChild(name)
             if old then pcall(function() old:Destroy() end) end
         end
@@ -651,8 +621,8 @@ create("UIStroke",{Color=Color3.fromRGB(82,130,235),Thickness=1.6},openBtn)
 -- ============================================================
 local panel = create("Frame",{
     Name="KhungMenu",
-    Size=UDim2.new(0,236,0,300),
-    Position=UDim2.new(0.5,-118,0.5,-150),
+    Size=UDim2.new(0,240,0,320),
+    Position=UDim2.new(0.5,-120,0.5,-160),
     BackgroundColor3=Color3.fromRGB(20,22,30),
     Visible=false, Active=true,
 }, screenGui)
@@ -671,7 +641,7 @@ create("Frame",{
 }, header)
 create("TextLabel",{
     Size=UDim2.new(1,-70,1,0), Position=UDim2.new(0,10,0,0),
-    BackgroundTransparency=1, Text="ngphu hub",
+    BackgroundTransparency=1, Text="ngphu hub v6",
     TextColor3=Color3.fromRGB(245,247,255),
     TextXAlignment=Enum.TextXAlignment.Left,
     Font=Enum.Font.GothamBold, TextSize=14,
@@ -749,7 +719,7 @@ local fenBox = create("TextBox",{
     TextColor3=Color3.fromRGB(232,236,246),
     PlaceholderText="Dán FEN thủ công...",
     PlaceholderColor3=Color3.fromRGB(122,130,150),
-    Text=DEFAULT_FEN, ClearTextOnFocus=false,
+    Text="", ClearTextOnFocus=false,
     Font=Enum.Font.Code, TextSize=10,
     TextTruncate=Enum.TextTruncate.AtEnd,
     TextXAlignment=Enum.TextXAlignment.Left,
@@ -758,9 +728,19 @@ create("UICorner",{CornerRadius=UDim.new(0,5)},fenBox)
 create("UIPadding",{PaddingLeft=UDim.new(0,6),PaddingRight=UDim.new(0,6)},fenBox)
 create("UIStroke",{Color=Color3.fromRGB(58,65,86),Thickness=1},fenBox)
 
+local calibrateBtn = create("TextButton",{
+    Name="NutCalibrate", Size=UDim2.new(1,-16,0,26),
+    Position=UDim2.new(0,8,0,180),
+    BackgroundColor3=Color3.fromRGB(62,128,224),
+    TextColor3=Color3.fromRGB(255,255,255),
+    Font=Enum.Font.GothamBold, TextSize=11,
+    Text="Chọn vùng bàn cờ (Calibrate)",
+}, panel)
+create("UICorner",{CornerRadius=UDim.new(0,6)},calibrateBtn)
+
 local analyzeBtn = create("TextButton",{
     Name="NutPhanTich", Size=UDim2.new(1,-16,0,26),
-    Position=UDim2.new(0,8,0,180),
+    Position=UDim2.new(0,8,0,210),
     BackgroundColor3=Color3.fromRGB(44,150,98),
     TextColor3=Color3.fromRGB(255,255,255),
     Font=Enum.Font.GothamBold, TextSize=11, Text="Phân tích FEN",
@@ -768,8 +748,8 @@ local analyzeBtn = create("TextButton",{
 create("UICorner",{CornerRadius=UDim.new(0,6)},analyzeBtn)
 
 local resultBox = create("Frame",{
-    Name="KhungKetQua", Size=UDim2.new(1,-16,0,70),
-    Position=UDim2.new(0,8,0,212),
+    Name="KhungKetQua", Size=UDim2.new(1,-16,0,66),
+    Position=UDim2.new(0,8,0,242),
     BackgroundColor3=Color3.fromRGB(29,33,45),
 }, panel)
 create("UICorner",{CornerRadius=UDim.new(0,7)},resultBox)
@@ -791,23 +771,12 @@ local detailLabel = create("TextLabel",{
 }, resultBox)
 
 local statsLabel = create("TextLabel",{
-    Size=UDim2.new(1,-10,0,14), Position=UDim2.new(0,6,0,48),
+    Size=UDim2.new(1,-10,0,14), Position=UDim2.new(0,6,0,46),
     BackgroundTransparency=1, Text="",
     TextColor3=Color3.fromRGB(148,158,182),
     TextXAlignment=Enum.TextXAlignment.Left,
     Font=Enum.Font.Gotham, TextSize=9,
 }, resultBox)
-
--- Nút debug nhỏ (ẩn) - chỉ để kiểm tra FEN game
-local debugBtn = create("TextButton",{
-    Name="NutDebug", Size=UDim2.new(1,-16,0,18),
-    Position=UDim2.new(0,8,0,286),
-    BackgroundColor3=Color3.fromRGB(45,50,66),
-    TextColor3=Color3.fromRGB(200,206,224),
-    Font=Enum.Font.Gotham, TextSize=9,
-    Text="Quét FEN trong game (debug)",
-}, panel)
-create("UICorner",{CornerRadius=UDim.new(0,5)},debugBtn)
 
 for _,opt in ipairs(depthOptions) do
     local btn = create("TextButton",{
@@ -873,131 +842,222 @@ closeBtn.MouseButton1Click:Connect(function()
 end)
 
 -- ============================================================
--- PHẦN 4: ĐỌC FEN TỪ GAME (ưu tiên số 1)
+-- PHẦN 4: OCR PIXEL ĐỌC BÀN CỜ
 -- ============================================================
-local GameFEN = {
-    cachedPath = nil,
-    cachedType = nil, -- "StringValue" hoặc "Attribute"
-    cachedAttrName = nil,
+-- Hướng chuẩn: quân của BẠN (Trắng) ở HÀNG 1 (dưới), đối thủ (Đen) ở HÀNG 8 (trên)
+-- OCR.boardRect = { x, y, w, h } theo pixel màn hình (Viewport)
+-- Mặc định: sẽ tự dò vùng bàn cờ từ màn hình nếu chưa calibrate.
+
+local OCR = {
+    boardRect = nil,       -- {x,y,w,h} đã calibrate
+    autoRect = nil,        -- vùng tự dò được
+    lastFEN = nil,
+    lastReadTime = 0,
 }
 
--- Quét toàn bộ game để tìm FEN
-local function findGameFEN()
-    -- Nếu đã cache thì kiểm tra lại
-    if GameFEN.cachedPath then
-        local obj = game:FindFirstChild(GameFEN.cachedPath, true)
-        if obj then
-            if GameFEN.cachedType == "StringValue" and obj:IsA("StringValue") then
-                return obj.Value
-            elseif GameFEN.cachedType == "Attribute" then
-                local v = obj:GetAttribute(GameFEN.cachedAttrName)
-                if type(v) == "string" then return v end
-            end
-        end
-        -- Cache hỏng -> reset
-        GameFEN.cachedPath = nil
+local function getPixel(x, y)
+    x, y = math.floor(x), math.floor(y)
+    if getpixelcolor then
+        local ok, c = pcall(getpixelcolor, x, y)
+        if ok and typeof(c) == "Color3" then return c end
     end
-
-    -- Quét tìm FEN
-    for _, d in ipairs(game:GetDescendants()) do
-        -- StringValue
-        if d:IsA("StringValue") then
-            local v = d.Value
-            if type(v) == "string" and v:find("/") and v:find(" ") then
-                -- Kiểm tra dạng FEN (có / và khoảng trắng, >= 8 dấu /)
-                local _, cnt = v:gsub("/", "")
-                if cnt >= 7 then
-                    GameFEN.cachedPath = d:GetFullName()
-                    GameFEN.cachedType = "StringValue"
-                    return v
-                end
-            end
-        end
-        -- Attributes
-        local attrs = d:GetAttributes()
-        for k, v in pairs(attrs) do
-            if type(v) == "string" and v:find("/") then
-                local _, cnt = v:gsub("/", "")
-                if cnt >= 7 then
-                    GameFEN.cachedPath = d:GetFullName()
-                    GameFEN.cachedType = "Attribute"
-                    GameFEN.cachedAttrName = k
-                    return v
-                end
-            end
-        end
+    if getPixelColor then
+        local ok, c = pcall(getPixelColor, x, y)
+        if ok and typeof(c) == "Color3" then return c end
     end
-
     return nil
 end
 
--- In kết quả quét ra console (cho nút debug)
-local function debugScanGame()
-    print("=== [ngphu hub] QUÉT FEN TRONG GAME ===")
-    local found = 0
-    for _, d in ipairs(game:GetDescendants()) do
-        if d:IsA("StringValue") then
-            local v = d.Value
-            if type(v) == "string" and v:find("/") then
-                local _, cnt = v:gsub("/", "")
-                if cnt >= 7 then
-                    print("[StringValue]", d:GetFullName(), "=", v)
-                    found = found + 1
+local function luminance(c)
+    return 0.299*c.R + 0.587*c.G + 0.114*c.B
+end
+
+-- Tự dò vùng bàn cờ: tìm khối có sự xen kẽ 2 màu ô (sáng/tối) đều đặn
+-- Trả về {x,y,w,h} hoặc nil
+local function autoDetectBoardRect()
+    if not getpixelcolor and not getPixelColor then return nil end
+    local cam = workspace.CurrentCamera
+    if not cam then return nil end
+    local vp = cam.ViewportSize
+    local W, H = vp.X, vp.Y
+    -- Quét lưới thưa để tìm vùng có màu ô sáng/tối
+    -- Bàn cờ Phonk Chess thường ở giữa màn hình
+    -- Tìm bounding box các pixel có màu "giống ô cờ" (hồng đỏ / kem sáng)
+    local minX, minY, maxX, maxY = math.huge, math.huge, -math.huge, -math.huge
+    local step = math.max(4, math.floor(math.min(W, H) / 180))
+    for y = 0, H - 1, step do
+        for x = 0, W - 1, step do
+            local c = getPixel(x, y)
+            if c then
+                local r, g, b = c.R, c.G, c.B
+                -- Ô sáng của Phonk Chess: kem/hồng nhạt (r cao, g vừa, b vừa)
+                -- Ô tối: đỏ hồng đậm (r > g, r > b)
+                local isLight = (r > 0.78 and g > 0.65 and b > 0.5 and r > b)
+                local isDark  = (r > 0.45 and r < 0.85 and r > g + 0.1 and r > b + 0.1)
+                if isLight or isDark then
+                    if x < minX then minX = x end
+                    if y < minY then minY = y end
+                    if x > maxX then maxX = x end
+                    if y > maxY then maxY = y end
                 end
             end
         end
-        local attrs = d:GetAttributes()
-        for k, v in pairs(attrs) do
-            if type(v) == "string" and v:find("/") then
-                local _, cnt = v:gsub("/", "")
-                if cnt >= 7 then
-                    print("[Attribute]", d:GetFullName(), k, "=", v)
-                    found = found + 1
-                end
-            end
+    end
+    if minX == math.huge then return nil end
+    local w, h = maxX - minX, maxY - minY
+    if w < 80 or h < 80 then return nil end
+    -- Bàn cờ vuông: lấy cạnh nhỏ
+    local side = math.min(w, h)
+    -- Căn giữa
+    local cx = (minX + maxX) / 2
+    local cy = (minY + maxY) / 2
+    return { x = cx - side/2, y = cy - side/2, w = side, h = side }
+end
+
+-- Đọc 1 ô: trả về 0 (trống), 1..6 (trắng P..K), -1..-6 (đen p..k)
+-- rankIdx=1 là hàng 8 (trên), rankIdx=8 là hàng 1 (dưới)
+local function readCell(cx, cy, cellSize)
+    -- Lấy mẫu nhiều điểm trong ô
+    local half = cellSize * 0.35
+    local pts = {}
+    for dy = -2, 2 do
+        for dx = -2, 2 do
+            pts[#pts+1] = { cx + dx*half/2, cy + dy*half/2 }
         end
     end
-    -- Quét RemoteEvent/RemoteFunction liên quan
-    for _, d in ipairs(game:GetDescendants()) do
-        if d:IsA("RemoteEvent") or d:IsA("RemoteFunction") then
-            local n = d.Name:lower()
-            if n:find("move") or n:find("chess") or n:find("board") or n:find("fen") or n:find("submit") or n:find("state") then
-                print("[Remote]", d.ClassName, d:GetFullName())
-            end
+    local nDark, nLight, nMid = 0, 0, 0
+    for _, p in ipairs(pts) do
+        local c = getPixel(p[1], p[2])
+        if c then
+            local l = luminance(c)
+            if l < 0.30 then nDark = nDark + 1
+            elseif l > 0.85 then nLight = nLight + 1
+            else nMid = nMid + 1 end
         end
     end
-    print("=== Tổng FEN tìm thấy:", found, "===")
-    return found
+    local total = nDark + nLight + nMid
+    if total == 0 then return 0 end
+    -- Quân đen: chiếm phần lớn sẫm
+    if nDark > total * 0.30 then
+        -- Phân loại quân đen theo tỷ lệ diện tích (đơn giản)
+        local area = nDark / total
+        if area < 0.40 then return -1
+        elseif area < 0.52 then return -2
+        elseif area < 0.62 then return -3
+        elseif area < 0.72 then return -4
+        elseif area < 0.82 then return -5
+        else return -6 end
+    end
+    -- Quân trắng: chiếm phần lớn sáng
+    if nLight > total * 0.30 then
+        local area = nLight / total
+        if area < 0.40 then return 1
+        elseif area < 0.52 then return 2
+        elseif area < 0.62 then return 3
+        elseif area < 0.72 then return 4
+        elseif area < 0.82 then return 5
+        else return 6 end
+    end
+    return 0
+end
+
+-- Đọc bàn cờ từ vùng OCR.boardRect (đã calibrate) hoặc autoRect
+local function readBoard()
+    if not getpixelcolor and not getPixelColor then return nil, "Không có API pixel" end
+    local rect = OCR.boardRect or OCR.autoRect
+    if not rect then
+        rect = autoDetectBoardRect()
+        if rect then OCR.autoRect = rect end
+    end
+    if not rect then return nil, "Không tìm thấy bàn cờ" end
+
+    local cellW = rect.w / 8
+    local cellH = rect.h / 8
+    local board = {}
+    for i=1,64 do board[i]=0 end
+
+    -- rankIdx=1..8 từ trên xuống (hàng 8 -> hàng 1)
+    -- fileIdx=1..8 từ trái sang phải (a -> h)
+    for rankIdx = 1, 8 do
+        for fileIdx = 1, 8 do
+            local cx = rect.x + (fileIdx - 0.5) * cellW
+            local cy = rect.y + (rankIdx - 0.5) * cellH
+            local p = readCell(cx, cy, math.min(cellW, cellH))
+            local file = fileIdx
+            local rank = 9 - rankIdx   -- rankIdx=1 -> rank 8 (đen), rankIdx=8 -> rank 1 (trắng)
+            local sq = (rank - 1) * 8 + file
+            board[sq] = p
+        end
+    end
+
+    -- Xác định lượt: đọc chữ "Lượt đi của bạn" / thanh bên trái
+    -- Đơn giản: mặc định lượt Trắng (w) vì quân bạn ở hàng 1
+    -- (Có thể cải tiến bằng đọc màu thanh tiến trình bên trái, nhưng giữ đơn giản trước)
+    local turn = 1
+
+    local fen = ChessHintEngine.boardToFEN(board, turn, 0, 0)
+    return fen, nil
 end
 
 -- ============================================================
--- PHẦN 5: THEO DÕI NƯỚC ĐI (fallback)
+-- PHẦN 5: CALIBRATE VÙNG BÀN CỜ
 -- ============================================================
--- Lưu state cục bộ, tự áp dụng nước đi để cập nhật FEN
-local localState = nil
+-- Người dùng bấm "Chọn vùng bàn cờ" rồi lần lượt chạm 2 điểm:
+-- góc trên-trái và góc dưới-phải của bàn cờ.
+local calibrating = false
+local calStep = 0
+local calStart = nil
+local calBox = nil
 
-local function rebuildLocalState(fen)
-    local state = ChessHintEngine.parseFEN(fen)
-    if state then
-        localState = state
-        return true
-    end
-    return false
+local function startCalibrate()
+    calibrating = true
+    calStep = 0
+    calStart = nil
+    if calBox then calBox:Destroy() calBox = nil end
+    calBox = create("Frame",{
+        Name="CalBox", Size=UDim2.new(0,0,0,0),
+        BackgroundColor3=Color3.fromRGB(82,130,235),
+        BackgroundTransparency=0.7,
+        BorderSizePixel=0,
+        ZIndex=10,
+    }, screenGui)
+    create("UIStroke",{Color=Color3.fromRGB(255,255,255),Thickness=2},calBox)
+    bestMoveLabel.Text = "Calibrate: chạm góc trên-trái bàn cờ"
+    bestMoveLabel.TextColor3 = Color3.fromRGB(255,222,130)
+    detailLabel.Text = "Sau đó chạm góc dưới-phải"
+    statsLabel.Text = "Đang chờ chạm..."
 end
 
--- Áp dụng nước đi UCI lên localState (nếu hợp lệ)
-local function applyMoveToLocalState(uci)
-    if not localState then return false end
-    -- Tạo bản sao để tránh hỏng nếu nước đi sai
-    local fen = ChessHintEngine.boardToFEN(localState.board, localState.turn, localState.castling, localState.ep)
-    local backup = ChessHintEngine.parseFEN(fen)
-    local res = ChessHintEngine.applyUciMove(localState, uci)
-    if not res then
-        localState = backup
-        return false
+UserInputService.InputBegan:Connect(function(input, gp)
+    if not calibrating then return end
+    if input.UserInputType == Enum.UserInputType.Touch or input.UserInputType == Enum.UserInputType.MouseButton1 then
+        local pos = input.Position
+        if calStep == 0 then
+            calStart = pos
+            calStep = 1
+            bestMoveLabel.Text = "Calibrate: chạm góc dưới-phải bàn cờ"
+        elseif calStep == 1 then
+            local x1, y1 = math.min(calStart.X, pos.X), math.min(calStart.Y, pos.Y)
+            local x2, y2 = math.max(calStart.X, pos.X), math.max(calStart.Y, pos.Y)
+            local w, h = x2 - x1, y2 - y1
+            local side = math.min(w, h)
+            local cx, cy = (x1 + x2) / 2, (y1 + y2) / 2
+            OCR.boardRect = { x = cx - side/2, y = cy - side/2, w = side, h = side }
+            calibrating = false
+            calStep = 0
+            if calBox then
+                calBox.Position = UDim2.new(0, OCR.boardRect.x, 0, OCR.boardRect.y)
+                calBox.Size = UDim2.new(0, OCR.boardRect.w, 0, OCR.boardRect.h)
+            end
+            bestMoveLabel.Text = "Đã lưu vùng bàn cờ!"
+            bestMoveLabel.TextColor3 = Color3.fromRGB(130,236,174)
+            detailLabel.Text = string.format("Vùng: %dx%d tại (%d,%d)",
+                math.floor(side), math.floor(side), math.floor(OCR.boardRect.x), math.floor(OCR.boardRect.y))
+            statsLabel.Text = "Bật gợi ý để chạy"
+            OCR.lastFEN = nil
+        end
     end
-    return true
-end
+end)
 
 -- ============================================================
 -- PHẦN 6: LOGIC HINT
@@ -1005,8 +1065,8 @@ end
 local hintEnabled = false
 local autoDetectEnabled = true
 local searchToken = 0
-local lastHintUci = nil      -- nước gợi ý gần nhất
-local lastFenProcessed = nil -- FEN đã xử lý
+local lastHintUci = nil
+local lastFenProcessed = nil
 
 local function clearHintDisplay(msg)
     bestMoveLabel.Text="Gợi ý: —"
@@ -1032,10 +1092,9 @@ local function formatTurn(turn)
     return ""
 end
 
--- Chạy hint cho một FEN cụ thể
 local function doHintFromFEN(fen, sourceLabel)
     if not fen or fen == "" then return end
-    if fen == lastFenProcessed then return end -- đã xử lý rồi, tránh lặp
+    if fen == lastFenProcessed then return end
     lastFenProcessed = fen
 
     local state, err = ChessHintEngine.parseFEN(fen)
@@ -1045,7 +1104,6 @@ local function doHintFromFEN(fen, sourceLabel)
         detailLabel.Text = tostring(err)
         return
     end
-    rebuildLocalState(fen)
 
     cancelSearch()
     local myToken = searchToken
@@ -1095,48 +1153,48 @@ end
 -- PHẦN 7: VÒNG LẶP TỰ ĐỘNG
 -- ============================================================
 local autoLoopRunning = false
-local lastGameFEN = nil
-local lastMoveDetectFEN = nil
+local lastBoardSig = nil
+
+local function boardSignature()
+    -- Dấu hiệu nhanh: hash 8 ô ở giữa mỗi ô (vùng bàn cờ) hoặc chuỗi pixel
+    local rect = OCR.boardRect or OCR.autoRect
+    if not rect or not (getpixelcolor or getPixelColor) then return nil end
+    local sig = {}
+    for rankIdx=1,8 do
+        for fileIdx=1,8 do
+            local cx = rect.x + (fileIdx-0.5)*rect.w/8
+            local cy = rect.y + (rankIdx-0.5)*rect.h/8
+            local c = getPixel(cx, cy)
+            if c then
+                sig[#sig+1] = math.floor(c.R*100)..","..math.floor(c.G*100)..","..math.floor(c.B*100)
+            end
+        end
+    end
+    return table.concat(sig,"|")
+end
 
 local function startAutoLoop()
     if autoLoopRunning then return end
     autoLoopRunning = true
     task.spawn(function()
         while autoLoopRunning do
-            if hintEnabled then
-                local fen = nil
-                local src = nil
-
-                if autoDetectEnabled then
-                    -- Ưu tiên 1: đọc FEN thật từ game
-                    fen = findGameFEN()
-                    if fen then
-                        src = "Game"
-                    else
-                        -- Ưu tiên 2: OCR pixel (chỉ khi game không có FEN)
-                        -- Bỏ qua vì OCR pixel không đáng tin trên game 2D
-                        src = nil
+            if hintEnabled and autoDetectEnabled then
+                local rect = OCR.boardRect or autoDetectBoardRect()
+                if rect and not OCR.boardRect then OCR.autoRect = rect end
+                if rect then
+                    local sig = boardSignature()
+                    if sig and sig ~= lastBoardSig then
+                        lastBoardSig = sig
+                        local fen, err = readBoard()
+                        if fen and fen ~= lastFenProcessed then
+                            lastFenProcessed = nil
+                            fenBox.Text = fen
+                            doHintFromFEN(fen, "OCR")
+                        end
                     end
                 end
-
-                -- Ưu tiên 3 (fallback): dùng localState đã cập nhật qua nước đi
-                if not fen and localState then
-                    fen = ChessHintEngine.boardToFEN(localState.board, localState.turn, localState.castling, localState.ep)
-                    src = "Cục bộ"
-                end
-
-                -- Ưu tiên 4 (cuối cùng): FEN thủ công từ ô nhập
-                if not fen then
-                    fen = fenBox.Text
-                    src = "Thủ công"
-                end
-
-                if fen and fen ~= lastGameFEN then
-                    lastGameFEN = fen
-                    doHintFromFEN(fen, src)
-                end
             end
-            task.wait(1.0)
+            task.wait(0.7)
         end
     end)
 end
@@ -1149,7 +1207,7 @@ local function setHintEnabled(enabled)
     if hintEnabled then
         toggleHintBtn.Text="Gợi ý: BẬT"
         toggleHintBtn.BackgroundColor3=Color3.fromRGB(42,152,94)
-        lastGameFEN = nil
+        lastBoardSig = nil
         lastFenProcessed = nil
         if autoDetectEnabled then
             startAutoLoop()
@@ -1171,7 +1229,7 @@ autoDetectBtn.MouseButton1Click:Connect(function()
     if autoDetectEnabled then
         autoDetectBtn.Text = "Tự động đọc bàn: BẬT"
         autoDetectBtn.BackgroundColor3 = Color3.fromRGB(42,152,94)
-        lastGameFEN = nil
+        lastBoardSig = nil
         lastFenProcessed = nil
         if hintEnabled then startAutoLoop() end
     else
@@ -1180,19 +1238,15 @@ autoDetectBtn.MouseButton1Click:Connect(function()
     end
 end)
 
+calibrateBtn.MouseButton1Click:Connect(function()
+    startCalibrate()
+end)
+
 analyzeBtn.MouseButton1Click:Connect(function()
-    lastGameFEN = nil
     lastFenProcessed = nil
     doHintFromFEN(fenBox.Text, "Thủ công")
 end)
 
-debugBtn.MouseButton1Click:Connect(function()
-    debugScanGame()
-    print("[ngphu hub] Xem console (F9) để biết kết quả quét.")
-end)
-
--- Hook phím để cập nhật nước đi thủ công (nếu bạn biết mình vừa đi)
--- VD bấm phím gán UCI vào console
 UserInputService.InputBegan:Connect(function(input, gp)
     if gp then return end
     if input.KeyCode==Enum.KeyCode.M then
@@ -1211,15 +1265,14 @@ screenGui.Destroying:Connect(function()
     cancelSearch()
 end)
 
--- In hướng dẫn ra console
-print("=== [ngphu hub v5] ĐÃ TẢI ===")
-print("1. Bấm nút tròn ♟ hoặc phím M để mở menu")
-print("2. Bấm 'Quét FEN trong game (debug)' để xem game có lưu FEN không")
-print("3. Nếu có FEN -> bật 'Gợi ý: BẬT' + 'Tự động đọc bàn: BẬT' -> hint liên tục")
-print("4. Nếu KHÔNG có FEN -> gửi output console cho mình để điều chỉnh")
+print("=== [ngphu hub v6] ĐÃ TẢI ===")
+print("1. Bấm ♟ / phím M để mở menu")
+print("2. Bấm 'Chọn vùng bàn cờ (Calibrate)' rồi chạm 2 góc: trên-trái và dưới-phải")
+print("3. Bật 'Gợi ý: BẬT' + 'Tự động đọc bàn: BẬT'")
+print("4. Hướng chuẩn: quân của bạn (Trắng) ở hàng 1, đối thủ (Đen) ở hàng 8")
 
 end)
 
 if not okRun then
-    warn("[ngphu hub v5] LỖI KHỞI CHẠY:", errRun)
+    warn("[ngphu hub v6] LỖI KHỞI CHẠY:", errRun)
 end
